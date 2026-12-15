@@ -1,0 +1,7 @@
+packages:
+  - apps/*
+minimumReleaseAgeExclude:
+  - '@types/react@19.3.4'
+allowBuilds:
+  esbuild: true
+  protobufjs: true

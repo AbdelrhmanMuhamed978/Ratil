@@ -1,0 +1,14 @@
+{
+  "name": "ratil-v2",
+  "private": true,
+  "packageManager": "pnpm@12.25.1",
+  "scripts": {
+    "data": "node scripts/build-quran-data.mjs",
+    "dev": "pnpm --filter @ratil/web dev",
+    "build": "pnpm --filter @ratil/web build",
+    "preview": "pnpm --filter @ratil/web preview",
+    "deploy": "pnpm --filter @ratil/web deploy",
+    "typecheck": "pnpm --filter @ratil/web typecheck",
+    "check:words": "node scripts/check-word-mapping.mjs"
+  }
+}
