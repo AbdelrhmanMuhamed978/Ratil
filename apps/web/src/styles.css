@@ -1075,6 +1075,193 @@ a:hover {
   margin-top: 2px;
 }
 
+/* ---------- tajweed (experimental) ---------- */
+
+.experimental-toggle {
+  margin: 10px 0;
+  padding: 10px 12px;
+  border: 1px dashed rgba(220, 174, 86, 0.4);
+  border-radius: 11px;
+  background: rgba(70, 52, 16, 0.16);
+}
+
+.experimental-toggle.is-on {
+  border-style: solid;
+  border-color: rgba(224, 178, 86, 0.6);
+  background: rgba(92, 66, 18, 0.26);
+}
+
+.experimental-toggle .range-toggle {
+  margin: 0;
+  font-weight: 700;
+}
+
+.experimental-toggle p {
+  margin: 6px 0 0;
+  color: var(--muted-dim);
+  font-size: 10.5px;
+  line-height: 1.65;
+}
+
+.experimental-badge,
+.tajweed-experimental {
+  display: inline-block;
+  margin-inline-start: 6px;
+  padding: 1px 6px;
+  border: 1px solid rgba(224, 178, 86, 0.45);
+  border-radius: 999px;
+  background: rgba(120, 84, 20, 0.3);
+  color: var(--gold);
+  font-size: 9px;
+  font-weight: 700;
+  vertical-align: 0.1em;
+}
+
+.tajweed-panel h2 {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.tajweed-count.has-count {
+  border-color: rgba(224, 178, 86, 0.45);
+  background: rgba(120, 84, 20, 0.35);
+  color: var(--gold);
+}
+
+.tajweed-counters {
+  margin-top: 0;
+}
+
+.tajweed-counter strong {
+  color: var(--gold);
+}
+
+.tajweed-empty-icon {
+  border-color: rgba(224, 178, 86, 0.3);
+  background: rgba(120, 84, 20, 0.24);
+  color: var(--gold);
+}
+
+.tajweed-list {
+  max-height: 300px;
+}
+
+.tajweed-card {
+  padding: 11px 12px;
+  border-radius: 12px;
+  border: 1px solid rgba(224, 178, 86, 0.26);
+  background: linear-gradient(180deg, rgba(92, 66, 18, 0.24), rgba(52, 38, 10, 0.16));
+}
+
+.tajweed-card.tone-vowel {
+  border-color: rgba(232, 192, 106, 0.3);
+}
+
+.tajweed-card.tone-madd {
+  border-color: rgba(196, 138, 36, 0.32);
+}
+
+.tajweed-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 6px;
+}
+
+.tajweed-class {
+  font-size: 12.5px;
+  font-weight: 800;
+  color: #f0cd7c;
+}
+
+.tajweed-class.tone-makhraj {
+  color: #eec47a;
+}
+
+.tajweed-class.tone-vowel {
+  color: #f4dc9a;
+}
+
+.tajweed-class.tone-madd {
+  color: #e0b057;
+}
+
+.tajweed-state {
+  padding: 1px 7px;
+  border-radius: 999px;
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  font-size: 10px;
+  font-weight: 600;
+  color: var(--muted);
+}
+
+.tajweed-state.state-confirmed {
+  color: #f0cd7c;
+  border-color: rgba(224, 178, 86, 0.38);
+}
+
+.tajweed-state.state-uncertain {
+  color: var(--muted);
+  border-color: rgba(255, 255, 255, 0.16);
+}
+
+.tajweed-location {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  font-size: 11.5px;
+  color: var(--text-soft);
+}
+
+.tajweed-location .dot {
+  width: 3px;
+  height: 3px;
+  border-radius: 50%;
+  background: var(--muted-dim);
+}
+
+.tajweed-word {
+  margin-top: 6px;
+  font-family: var(--font-quran);
+  font-size: 22px;
+  line-height: 1.8;
+  color: var(--gold-strong);
+}
+
+.tajweed-values {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-top: 7px;
+  font-size: 10.5px;
+  color: var(--muted);
+}
+
+.tajweed-values strong {
+  color: var(--text-soft);
+}
+
+.tajweed-arrow {
+  color: var(--muted-dim);
+}
+
+.tajweed-meta {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  margin-top: 5px;
+  font-size: 10.5px;
+  color: var(--muted-dim);
+  font-variant-numeric: tabular-nums;
+}
+
+.tajweed-footnote {
+  border-top-color: rgba(224, 178, 86, 0.22);
+}
+
 /* ---------- stage ---------- */
 
 .stage {
@@ -1499,6 +1686,31 @@ a:hover {
   background: rgba(63, 124, 92, 0.08);
 }
 
+/* Experimental tajweed hints stay in an amber family, apart from hifz red. */
+.q-word.is-tajweed {
+  background: rgba(214, 156, 44, 0.14);
+  box-shadow: inset 0 -0.2em 0 rgba(214, 156, 44, 0.4);
+  text-decoration: underline dotted rgba(166, 112, 18, 0.9);
+  text-decoration-thickness: 1px;
+  text-underline-offset: 0.3em;
+}
+
+.q-word.is-tajweed.tajweed-makhraj {
+  box-shadow: inset 0 -0.2em 0 rgba(194, 132, 30, 0.42);
+}
+
+.q-word.is-tajweed.tajweed-vowel {
+  box-shadow: inset 0 -0.2em 0 rgba(224, 176, 74, 0.5);
+}
+
+.q-word.is-tajweed.tajweed-madd {
+  box-shadow: inset 0 -0.2em 0 rgba(178, 118, 22, 0.46);
+}
+
+.q-word.is-tajweed.tajweed-tajweed {
+  box-shadow: inset 0 -0.2em 0 rgba(205, 148, 48, 0.38);
+}
+
 .q-word.is-observed {
   background: linear-gradient(180deg, rgba(232, 197, 118, 0.55), rgba(226, 186, 100, 0.38));
   box-shadow:
@@ -1641,6 +1853,11 @@ a:hover {
 .legend-swatch.is-wrong {
   background: #e8b9af;
   border-color: #b23a26;
+}
+
+.legend-swatch.is-tajweed {
+  background: #efd08a;
+  border-color: #b07b1e;
 }
 
 .tasmi-hint-button,
@@ -2150,6 +2367,11 @@ a:hover {
   .dock-button:disabled {
     filter: saturate(0.4) brightness(0.7);
   }
+
+  .dock-install-button {
+    min-width: 44px;
+    color: var(--gold-strong);
+  }
 }
 
 @media (max-width: 720px) {
@@ -2232,6 +2454,26 @@ a:hover {
 }
 
 @media (max-width: 420px) {
+  .mobile-dock {
+    flex-wrap: wrap;
+    gap: 7px;
+  }
+
+  .dock-meta,
+  .dock-actions {
+    width: 100%;
+    flex: 1 1 100%;
+  }
+
+  .dock-actions .dock-button,
+  .dock-actions .dock-install-button {
+    flex: 1;
+  }
+
+  .wrong-word-actions {
+    grid-template-columns: 1fr;
+  }
+
   .segmented button {
     padding-inline: 2px;
     font-size: 10.5px;
@@ -2492,7 +2734,30 @@ a:hover {
 
 .dock-actions {
   display: flex;
+  align-items: center;
   gap: 7px;
+}
+
+.dock-install-button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  min-height: 44px;
+  padding: 0 11px;
+  border: 1px solid var(--line-strong);
+  border-radius: 11px;
+  background: var(--panel);
+  color: var(--text-soft);
+  font: inherit;
+  font-size: 11.5px;
+  font-weight: 800;
+  white-space: nowrap;
+}
+
+.dock-install-button:hover {
+  border-color: var(--gold);
+  color: var(--gold-strong);
 }
 
 .dock-stop-button {
@@ -2596,6 +2861,213 @@ a:hover {
   background: var(--panel-strong);
   color: var(--text);
   box-shadow: 0 28px 90px rgba(0, 0, 0, 0.35);
+}
+
+.first-run-dialog {
+  max-height: calc(100dvh - 24px);
+  overflow-x: hidden;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+
+.first-run-content {
+  padding-top: 36px;
+}
+
+.first-run-showcase {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+  margin: 18px 0 20px;
+}
+
+.first-run-preview {
+  min-width: 0;
+  margin: 0;
+  overflow: hidden;
+  border: 1px solid var(--line-strong);
+  border-radius: 14px;
+  background: var(--bg-raised);
+}
+
+.first-run-preview img {
+  display: block;
+  width: 100%;
+  height: 142px;
+  object-fit: cover;
+  object-position: center 20%;
+}
+
+.first-run-preview figcaption {
+  padding: 6px 5px;
+  color: var(--text-soft);
+  font-size: 11px;
+  font-weight: 700;
+  text-align: center;
+}
+
+@media (max-width: 420px) {
+  .first-run-showcase {
+    gap: 8px;
+  }
+
+  .first-run-preview img {
+    height: 128px;
+  }
+}
+
+.first-run-step-indicators {
+  display: flex;
+  gap: 6px;
+  margin: 15px 0 18px;
+  direction: ltr;
+}
+
+.first-run-step-indicators span {
+  height: 4px;
+  flex: 1;
+  border-radius: 99px;
+  background: var(--line-strong);
+}
+
+.first-run-step-indicators span.is-active {
+  background: var(--gold-strong);
+}
+
+.first-run-actions {
+  gap: 8px;
+}
+
+.first-run-skip {
+  min-height: 40px;
+  border: 0;
+  background: transparent;
+  color: var(--muted);
+  font: inherit;
+  font-size: 12px;
+  font-weight: 700;
+  cursor: pointer;
+}
+
+.first-run-skip:hover {
+  color: var(--gold-strong);
+}
+
+.first-run-model-field {
+  display: grid;
+  gap: 6px;
+  margin-top: 16px;
+  color: var(--text-soft);
+  font-size: 12px;
+  font-weight: 700;
+}
+
+.first-run-model-field select {
+  width: 100%;
+  min-height: 44px;
+  padding: 8px 11px;
+  border: 1px solid var(--line-strong);
+  border-radius: 10px;
+  background: var(--bg-raised);
+  color: var(--text);
+  font: inherit;
+}
+
+.first-run-error {
+  margin: 12px 0 0;
+  color: var(--danger);
+  font-size: 12px;
+  line-height: 1.7;
+}
+
+.offline-setup-note {
+  margin: 12px 0 0;
+  padding: 10px 12px;
+  border: 1px solid var(--line-strong);
+  border-radius: 12px;
+  background: var(--bg-raised);
+  color: var(--text-soft);
+  font-size: 13px;
+  line-height: 1.7;
+}
+
+.first-run-download-progress {
+  display: grid;
+  gap: 7px;
+  margin-top: 14px;
+  color: var(--muted);
+  font-size: 11px;
+}
+
+.first-run-download-progress > span:last-child {
+  color: var(--gold-strong);
+  font-weight: 800;
+}
+
+.install-guide-steps {
+  display: grid;
+  gap: 10px;
+  margin: 18px 0 0;
+  padding-inline-start: 22px;
+  color: var(--text-soft);
+  font-size: 13px;
+  line-height: 1.8;
+}
+
+.wrong-word-dialog .summary-kicker {
+  color: var(--danger);
+}
+
+.wrong-word-dialog .summary-content h2 {
+  margin-top: 8px;
+}
+
+.wrong-word-text {
+  margin: 16px 0 0;
+  padding: 12px;
+  border: 1px solid rgba(174, 66, 54, 0.28);
+  border-radius: 12px;
+  background: rgba(174, 66, 54, 0.08);
+  color: var(--danger);
+  font-family: var(--font-quran);
+  font-size: 28px;
+  line-height: 1.7;
+  text-align: center;
+}
+
+.wrong-word-source {
+  margin: 12px 0 0;
+  color: var(--text-soft);
+  font-size: 13px;
+  line-height: 1.7;
+}
+
+.wrong-word-actions {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 9px;
+  margin-top: 20px;
+}
+
+.wrong-word-actions button {
+  min-height: 48px;
+  padding: 8px 12px;
+  border-radius: 12px;
+  font: inherit;
+  font-weight: 800;
+  cursor: pointer;
+}
+
+.wrong-word-repeat {
+  border: 0;
+  background: var(--danger-deep);
+  color: #fff;
+}
+
+.wrong-word-continue {
+  border: 1px solid var(--line-strong);
+  background: var(--bg-raised);
+  color: var(--text);
 }
 
 .skip-warning-dialog {
@@ -2923,6 +3395,73 @@ a:hover {
 
 :root:not([data-theme="dark"]) .mistake-word {
   color: #75551f;
+}
+
+:root:not([data-theme="dark"]) .experimental-toggle {
+  border-color: rgba(176, 123, 30, 0.4);
+  background: #fbf5e4;
+}
+
+:root:not([data-theme="dark"]) .experimental-toggle.is-on {
+  border-color: rgba(176, 123, 30, 0.6);
+  background: #f7edd2;
+}
+
+:root:not([data-theme="dark"]) .experimental-badge,
+:root:not([data-theme="dark"]) .tajweed-experimental {
+  background: #f4e6c2;
+  color: #8a5a10;
+}
+
+:root:not([data-theme="dark"]) .tajweed-count.has-count {
+  border-color: rgba(176, 123, 30, 0.4);
+  background: #f7edd2;
+  color: #8a5a10;
+}
+
+:root:not([data-theme="dark"]) .tajweed-counter strong {
+  color: #8a5a10;
+}
+
+:root:not([data-theme="dark"]) .tajweed-card {
+  border-color: rgba(176, 123, 30, 0.26);
+  background: #fdf8ec;
+}
+
+:root:not([data-theme="dark"]) .tajweed-class {
+  color: #8a5a10;
+}
+
+:root:not([data-theme="dark"]) .tajweed-class.tone-makhraj {
+  color: #8a5a10;
+}
+
+:root:not([data-theme="dark"]) .tajweed-class.tone-vowel {
+  color: #7d5c17;
+}
+
+:root:not([data-theme="dark"]) .tajweed-class.tone-madd {
+  color: #90600f;
+}
+
+:root:not([data-theme="dark"]) .tajweed-state.state-confirmed {
+  color: #8a5a10;
+  border-color: rgba(176, 123, 30, 0.4);
+}
+
+:root:not([data-theme="dark"]) .tajweed-word {
+  color: #75551f;
+}
+
+:root:not([data-theme="dark"]) .tajweed-empty-icon {
+  background: #faf3e0;
+  color: #8a5a10;
+}
+
+:root:not([data-theme="dark"]) .q-word.is-tajweed {
+  background: rgba(214, 156, 44, 0.16);
+  box-shadow: inset 0 -0.2em 0 rgba(200, 144, 34, 0.42);
+  text-decoration-color: rgba(150, 100, 12, 0.9);
 }
 
 :root:not([data-theme="dark"]) .empty-icon {

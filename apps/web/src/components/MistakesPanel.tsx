@@ -15,9 +15,15 @@ interface MistakesPanelProps {
   mistakes: DisplayMistake[];
   index: QuranIndex | null;
   hintsUsedCount: number;
+  hintedWordsCount: number;
 }
 
-export function MistakesPanel({ mistakes, index, hintsUsedCount }: MistakesPanelProps) {
+export function MistakesPanel({
+  mistakes,
+  index,
+  hintsUsedCount,
+  hintedWordsCount,
+}: MistakesPanelProps) {
   const hifzMistakes = mistakes.filter((mistake) => isHifzError(mistake.errorClass));
 
   return (
@@ -39,6 +45,11 @@ export function MistakesPanel({ mistakes, index, hintsUsedCount }: MistakesPanel
         <span className="mistake-counter hint-counter">
           عدد التلميحات <strong>{formatArabicDigits(hintsUsedCount)}</strong>
         </span>
+        {hintedWordsCount > 0 ? (
+          <span className="mistake-counter hinted-words-counter">
+            كلمات مكشوفة <strong>{formatArabicDigits(hintedWordsCount)}</strong>
+          </span>
+        ) : null}
       </div>
 
       {hifzMistakes.length === 0 ? (

@@ -37,6 +37,8 @@ interface ControlPanelProps {
   modelCacheChecked: boolean;
   modelCached: boolean;
   preloading: boolean;
+  tajweedEnabled: boolean;
+  onTajweedEnabledChange: (enabled: boolean) => void;
   error: string | null;
   elapsedMs: number;
   recitedCount: number;
@@ -85,6 +87,8 @@ export function ControlPanel({
   modelCacheChecked,
   modelCached,
   preloading,
+  tajweedEnabled,
+  onTajweedEnabledChange,
   error,
   elapsedMs,
   recitedCount,
@@ -108,6 +112,7 @@ export function ControlPanel({
   const listening = phase === "listening";
   const paused = phase === "paused";
   const showPassageControls = mode !== "tasmi" || tasmiSubMode === "specific";
+  const tajweedAvailable = mode !== "tasmi" || tasmiSubMode === "specific";
   return (
     <section className="panel control-panel">
       <div className="panel-heading">
@@ -171,6 +176,7 @@ export function ControlPanel({
           <label className="field">
             <span>السورة</span>
             <select
+              dir="rtl"
               value={surah}
               onChange={(event) => onSurahChange(Number(event.target.value))}
               disabled={!idle || !data}
@@ -303,6 +309,25 @@ export function ControlPanel({
             )}
           </button>
         ) : null}
+      </div>
+
+      <div className={`experimental-toggle ${tajweedEnabled && tajweedAvailable ? "is-on" : ""}`}>
+        <label className="range-toggle">
+          <input
+            type="checkbox"
+            checked={tajweedEnabled}
+            onChange={(event) => onTajweedEnabledChange(event.target.checked)}
+            disabled={!idle || !tajweedAvailable}
+          />
+          <span>
+            فحص التجويد <span className="experimental-badge">تجريبي</span>
+          </span>
+        </label>
+        <p>
+          {tajweedAvailable
+            ? "يعرض تنبيهات المدّ والغنة والقلقلة والمخارج. لا يؤثر على دقة الحفظ أو أخطائه."
+            : "فحص التجويد يعمل في الأنماط ذات المقطع المحدد، وليس في التسميع الحر."}
+        </p>
       </div>
 
       {loadProgress ? (

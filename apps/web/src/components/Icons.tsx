@@ -140,3 +140,12 @@ export function CopyIcon(props: IconProps) {
     </svg>
   );
 }
+
+export function DownloadIcon(props: IconProps) {
+  return (
+    <svg {...base(props)}>
+      <path d="M12 3v12m-5-5 5 5 5-5" />
+      <path d="M5 19h14" />
+    </svg>
+  );
+}

@@ -152,5 +152,6 @@ export function clampPage(page: number): number {
 }
 
 export function surahLabel(surah: Surah): string {
-  return `${formatArabicDigits(surah.number)}. ${surah.name}`;
+  const readableName = surah.name.replace(/[\u064B-\u065F\u0670\u06D6-\u06ED]/g, "");
+  return `${readableName} \u2066(${formatArabicDigits(surah.number)})\u2069`;
 }

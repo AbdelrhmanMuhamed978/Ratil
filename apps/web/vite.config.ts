@@ -27,7 +27,8 @@ export default defineConfig(({ mode }) => {
           ],
         },
         workbox: {
-          globPatterns: ["**/*.{html,js,css,ico,png,svg,json,txt,woff2,wasm,onnx,mp3}"],
+          globPatterns: ["**/*.{html,js,css,ico,png,svg,json,txt,woff2,wasm,mp3,jpg,jpeg}"],
+          globIgnores: ["**/tilawa/ref-v3.json"],
           maximumFileSizeToCacheInBytes: 100 * 1024 * 1024,
           navigateFallback: `${base}index.html`,
           runtimeCaching: [

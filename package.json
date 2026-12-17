@@ -9,6 +9,7 @@
     "preview": "pnpm --filter @ratil/web preview",
     "deploy": "pnpm --filter @ratil/web deploy",
     "typecheck": "pnpm --filter @ratil/web typecheck",
-    "check:words": "node scripts/check-word-mapping.mjs"
+    "check:words": "node scripts/check-word-mapping.mjs",
+    "analyze:tajweed": "node scripts/analyze-tajweed-calibration.mjs"
   }
 }

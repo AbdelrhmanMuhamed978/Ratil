@@ -5,11 +5,14 @@
  */
 import * as core from "@tilawa/core";
 import { createTilawa, decodeWav } from "@tilawa/core/web";
+import { loadLocalEngine } from "../lib/tilawaLocal";
 
 export interface RatilDevBridge {
   core: typeof core;
   createTilawa: typeof createTilawa;
   decodeWav: typeof decodeWav;
+  /** Loads the model from `public/tilawa/models/` with the same wiring as the app. */
+  loadLocalEngine: typeof loadLocalEngine;
 }
 
 declare global {
@@ -19,6 +22,6 @@ declare global {
 }
 
 export function installDevBridge() {
-  window.__ratil = { core, createTilawa, decodeWav };
+  window.__ratil = { core, createTilawa, decodeWav, loadLocalEngine };
   console.info("[ratil] dev bridge ready: window.__ratil");
 }

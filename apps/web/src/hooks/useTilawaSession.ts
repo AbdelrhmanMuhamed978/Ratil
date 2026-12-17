@@ -6,19 +6,17 @@ import {
   SessionEndedError,
   TilawaLoadError,
   MODEL_REGISTRY,
-  withBase,
   type CheckerEvent,
   type CheckerState,
   type EngineEvent,
   type ErrorClass,
+  type PronunciationErrorClass,
   type TilawaSession,
   type TrackerState,
   type WordRef,
 } from "@tilawa/core";
 import {
-  createTilawa,
   cacheStorage,
-  loadWebModel,
   prepareMicrophone,
   type LoadProgress,
   type Microphone,
@@ -26,9 +24,12 @@ import {
   type Tilawa,
   type TilawaModelInfo,
 } from "@tilawa/core/web";
-import reference from "@tilawa/core/assets/ref-v3.json";
 import { wordLocation } from "../lib/quran";
 import { isHifzError } from "../lib/format";
+import { isPronunciationClass } from "../lib/tajweed";
+import { loadLocalEngine } from "../lib/tilawaLocal";
+
+const SPECIFIC_HINT_WORDS = 3;
 
 export type TierName = "lite" | "full";
 export type SessionPhase =
@@ -50,6 +51,8 @@ export interface StartOptions {
   mode: "memorization" | "tasmi-free" | "tasmi-specific" | "guided-study" | "guided-recall";
   passage?: Passage;
   passageWordLocations?: string[];
+  /** Experimental Pronunciation Mode. Ignored for free tasmi. */
+  tajweed?: boolean;
 }
 
 export interface DisplayMistake {
@@ -64,6 +67,27 @@ export interface DisplayMistake {
   observed?: string;
   due?: boolean;
   message?: string;
+}
+
+export type SkipRecoveryAction = "repeat" | "resume";
+export type SkipRecoveryOutcome = "corrected" | "resumed";
+
+export interface SkipRecoveryFeedback {
+  id: string;
+  outcome: SkipRecoveryOutcome;
+  location: WordRef;
+  sourceLocation?: WordRef;
+}
+
+export interface DisplayTajweedEvent {
+  id: string;
+  state: CheckerState;
+  errorClass: PronunciationErrorClass;
+  location: WordRef;
+  timeMs: number;
+  confidence: number;
+  expected?: string;
+  observed?: string;
 }
 
 function describeError(error: unknown): string {
@@ -97,6 +121,14 @@ function describeError(error: unknown): string {
   return "حدث خطأ غير متوقع. أعد المحاولة.";
 }
 
+function wordRefAt(locations: string[], index: number): WordRef | null {
+  const location = locations[index];
+  if (!location) return null;
+  const [surah, ayah, word] = location.split(":").map(Number);
+  if (![surah, ayah, word].every(Number.isInteger)) return null;
+  return { surah, ayah, word };
+}
+
 export function useTilawaSession(tier: TierName) {
   const [phase, setPhase] = useState<SessionPhase>("idle");
   const [loadProgress, setLoadProgress] = useState<LoadProgress | null>(null);
@@ -104,11 +136,17 @@ export function useTilawaSession(tier: TierName) {
   const [cachedModelTiers, setCachedModelTiers] = useState<Set<TierName>>(new Set());
   const [modelCacheChecked, setModelCacheChecked] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [offlineSetupRequired, setOfflineSetupRequired] = useState(false);
   const [positionState, setPositionState] = useState<TrackerState | "idle">("idle");
   const [observedWord, setObservedWord] = useState<WordRef | null>(null);
   const [expectedWord, setExpectedWord] = useState<WordRef | null>(null);
   const [checkers, setCheckers] = useState<Map<string, CheckerEvent>>(new Map());
+  const [tajweedEvents, setTajweedEvents] = useState<Map<string, DisplayTajweedEvent>>(
+    new Map(),
+  );
   const [positionMistakes, setPositionMistakes] = useState<Map<string, DisplayMistake>>(new Map());
+  const [skipRecoveryOutcomes, setSkipRecoveryOutcomes] = useState<Map<string, SkipRecoveryOutcome>>(new Map());
+  const [skipRecoveryFeedback, setSkipRecoveryFeedback] = useState<SkipRecoveryFeedback | null>(null);
   const [recitedAyahs, setRecitedAyahs] = useState<Set<string>>(new Set());
   const [revealedWordLocations, setRevealedWordLocations] = useState<Set<string>>(new Set());
   const [hintedWordLocations, setHintedWordLocations] = useState<Set<string>>(new Set());
@@ -126,7 +164,18 @@ export function useTilawaSession(tier: TierName) {
   const micRef = useRef<Microphone | null>(null);
   const unsubscribeRef = useRef<(() => void) | null>(null);
   const sessionModeRef = useRef<StartOptions["mode"]>("memorization");
+  const tajweedEnabledRef = useRef(false);
   const passageWordLocationsRef = useRef<string[]>([]);
+  const nextExpectedPassageIndexRef = useRef<number | null>(null);
+  const ignoredWrongPositionRef = useRef<string | null>(null);
+  // A skip can be recovered by replaying its missed ayah, or handled by
+  // resuming from the position the model detected. These outcomes are
+  // deliberately different so the accuracy score remains honest.
+  const pendingSkippedPositionsRef = useRef(new Map<string, DisplayMistake>());
+  const pendingSkippedCheckersRef = useRef(new Map<string, CheckerEvent>());
+  const skipRecoveryActionsRef = useRef(new Map<string, SkipRecoveryAction>());
+  const skipRecoveryOutcomesRef = useRef(new Map<string, SkipRecoveryOutcome>());
+  const resolvedSkipAyahsRef = useRef(new Map<string, number>());
   const revealedWordLocationsRef = useRef(new Set<string>());
   const hintedWordLocationsRef = useRef(new Set<string>());
   const observedWordLocationsRef = useRef(new Set<string>());
@@ -167,8 +216,8 @@ export function useTilawaSession(tier: TierName) {
       const expectedLocation = expected ? wordLocation(expected) : null;
       const errorWord =
         expected &&
-        expectedLocation &&
-        passageWordLocationsRef.current.includes(expectedLocation)
+          expectedLocation &&
+          passageWordLocationsRef.current.includes(expectedLocation)
           ? expected
           : word;
       const location = wordLocation(errorWord);
@@ -195,19 +244,238 @@ export function useTilawaSession(tier: TierName) {
     (expected: WordRef, observed: WordRef, timeMs: number, confidence: number) => {
       const location = wordLocation(expected);
       const sourceLocation = wordLocation(observed);
+      const ayahKey = `${expected.surah}:${expected.ayah}`;
       const id = `position-skip:${location}:${sourceLocation}`;
+      if (pendingSkippedPositionsRef.current.has(id)) return;
+
+      // A later skip in the same ayah is a new incident, not the old recovery.
+      if (skipRecoveryOutcomesRef.current.has(ayahKey)) {
+        const outcomes = new Map(skipRecoveryOutcomesRef.current);
+        outcomes.delete(ayahKey);
+        skipRecoveryOutcomesRef.current = outcomes;
+        setSkipRecoveryOutcomes(outcomes);
+      }
+
+      const mistake: DisplayMistake = {
+        id,
+        state: "confirmed",
+        errorClass: "skipped_passage",
+        location: expected,
+        sourceLocation: observed,
+        timeMs,
+        confidence,
+        message: "قفز موضع التلاوة إلى الأمام؛ يمكنك إعادة الآية أو الاستئناف من موضع الرصد.",
+      };
+      pendingSkippedPositionsRef.current.set(id, mistake);
+
       setPositionMistakes((previous) => {
-        if (previous.has(id)) return previous;
+        const next = new Map(previous);
+        next.set(id, mistake);
+        return next;
+      });
+      setSkipRecoveryFeedback(null);
+    },
+    [],
+  );
+
+  const chooseSkipRecovery = useCallback(
+    (id: string, action: SkipRecoveryAction) => {
+      if (
+        !pendingSkippedPositionsRef.current.has(id) &&
+        !pendingSkippedCheckersRef.current.has(id)
+      ) {
+        return;
+      }
+      skipRecoveryActionsRef.current.set(id, action);
+    },
+    [],
+  );
+
+  const resolveSkipRecovery = useCallback(
+    (word: WordRef, timeMs: number): boolean => {
+      const matchedAyahs = new Map<
+        string,
+        { outcome: SkipRecoveryOutcome; location: WordRef; sourceLocation?: WordRef; id: string }
+      >();
+      const matchedCheckerIds = new Set<string>();
+
+      for (const [id, mistake] of pendingSkippedPositionsRef.current) {
+        if (timeMs <= mistake.timeMs) continue;
+
+        const targetAyahReplay =
+          word.surah === mistake.location.surah &&
+          word.ayah === mistake.location.ayah;
+        const detectedPositionReplay =
+          Boolean(mistake.sourceLocation) &&
+          word.surah === mistake.sourceLocation?.surah &&
+          word.ayah === mistake.sourceLocation?.ayah &&
+          word.word <= (mistake.sourceLocation?.word ?? Number.MAX_SAFE_INTEGER);
+        const selectedAction = skipRecoveryActionsRef.current.get(id);
+
+        let outcome: SkipRecoveryOutcome | null = null;
+        if (targetAyahReplay && selectedAction !== "resume") {
+          outcome = "corrected";
+        } else if (detectedPositionReplay && selectedAction !== "repeat") {
+          outcome = "resumed";
+        }
+        if (!outcome) continue;
+
+        const ayahKey = `${mistake.location.surah}:${mistake.location.ayah}`;
+        matchedAyahs.set(ayahKey, {
+          outcome,
+          location: mistake.location,
+          sourceLocation: mistake.sourceLocation,
+          id,
+        });
+        pendingSkippedPositionsRef.current.delete(id);
+        skipRecoveryActionsRef.current.delete(id);
+      }
+
+      // SDK checker warnings do not always include the detected continuation
+      // position, so they can be automatically resolved by replaying the target ayah.
+      for (const [id, event] of pendingSkippedCheckersRef.current) {
+        if (timeMs <= event.timeMs) continue;
+        const targetAyahReplay =
+          word.surah === event.location.surah &&
+          word.ayah === event.location.ayah;
+        const selectedAction = skipRecoveryActionsRef.current.get(id);
+        if (!targetAyahReplay || selectedAction === "resume") continue;
+
+        const ayahKey = `${event.location.surah}:${event.location.ayah}`;
+        if (!matchedAyahs.has(ayahKey)) {
+          matchedAyahs.set(ayahKey, {
+            outcome: "corrected",
+            location: event.location,
+            id,
+          });
+        }
+        matchedCheckerIds.add(id);
+        pendingSkippedCheckersRef.current.delete(id);
+        skipRecoveryActionsRef.current.delete(id);
+      }
+
+      if (matchedAyahs.size === 0) return false;
+
+      // A position-based resume also handles an SDK warning for the same missed ayah,
+      // but it does not erase that omission from the score.
+      for (const [id, event] of pendingSkippedCheckersRef.current) {
+        const ayahKey = `${event.location.surah}:${event.location.ayah}`;
+        if (!matchedAyahs.has(ayahKey) || timeMs <= event.timeMs) continue;
+        const matched = matchedAyahs.get(ayahKey)!;
+        if (matched.outcome === "corrected") matchedCheckerIds.add(id);
+        pendingSkippedCheckersRef.current.delete(id);
+        skipRecoveryActionsRef.current.delete(id);
+      }
+
+      const outcomes = new Map(skipRecoveryOutcomesRef.current);
+      for (const [ayahKey, match] of matchedAyahs) {
+        outcomes.set(ayahKey, match.outcome);
+        if (match.outcome === "corrected") {
+          resolvedSkipAyahsRef.current.set(ayahKey, timeMs);
+        }
+      }
+      skipRecoveryOutcomesRef.current = outcomes;
+      setSkipRecoveryOutcomes(outcomes);
+
+      // Corrected ayahs are removed from active errors. Resumed ayahs remain
+      // confirmed mistakes, but their repeated warning is suppressed.
+      setPositionMistakes((previous) => {
+        let next: Map<string, DisplayMistake> | null = null;
+        for (const [id, mistake] of previous) {
+          if (
+            (mistake.errorClass !== "omitted_word" && mistake.errorClass !== "skipped_passage") ||
+            outcomes.get(`${mistake.location.surah}:${mistake.location.ayah}`) !== "corrected" ||
+            mistake.state === "resolved"
+          ) {
+            continue;
+          }
+          next ??= new Map(previous);
+          next.set(id, {
+            ...mistake,
+            state: "resolved",
+            message: "تم تصحيح موضع التجاوز بإعادة تلاوة الآية.",
+          });
+        }
+        return next ?? previous;
+      });
+
+      if (matchedCheckerIds.size > 0) {
+        setCheckers((previous) => {
+          let next: Map<string, CheckerEvent> | null = null;
+          for (const [id, event] of previous) {
+            if (
+              !matchedCheckerIds.has(id) &&
+              outcomes.get(`${event.location.surah}:${event.location.ayah}`) !== "corrected"
+            ) {
+              continue;
+            }
+            if (
+              event.errorClass !== "omitted_word" &&
+              event.errorClass !== "skipped_passage"
+            ) {
+              continue;
+            }
+            if (event.state === "resolved") continue;
+            next ??= new Map(previous);
+            next.set(id, { ...event, state: "resolved" });
+          }
+          return next ?? previous;
+        });
+      }
+
+      const firstMatch = matchedAyahs.values().next().value;
+      if (firstMatch) {
+        setSkipRecoveryFeedback({
+          id: firstMatch.id,
+          outcome: firstMatch.outcome,
+          location: firstMatch.location,
+          sourceLocation: firstMatch.sourceLocation,
+        });
+      }
+      return true;
+    },
+    [],
+  );
+
+  const dismissSkipRecoveryFeedback = useCallback(() => {
+    setSkipRecoveryFeedback(null);
+  }, []);
+
+  const resolveWrongPositionAyah = useCallback((word: WordRef) => {
+    setPositionMistakes((previous) => {
+      let next: Map<string, DisplayMistake> | null = null;
+      for (const [id, mistake] of previous) {
+        if (
+          mistake.errorClass !== "wrong_word" ||
+          mistake.state !== "confirmed" ||
+          mistake.location.surah !== word.surah ||
+          mistake.location.ayah !== word.ayah
+        ) {
+          continue;
+        }
+        next ??= new Map(previous);
+        next.set(id, { ...mistake, state: "resolved" });
+      }
+      return next ?? previous;
+    });
+  }, []);
+
+  const reportWrongPosition = useCallback(
+    (expected: WordRef, observed: WordRef, timeMs: number, confidence: number) => {
+      const location = wordLocation(expected);
+      const id = `wrong-position:${location}:${wordLocation(observed)}`;
+      setPositionMistakes((previous) => {
+        if (previous.get(id)?.state === "confirmed") return previous;
         const next = new Map(previous);
         next.set(id, {
           id,
           state: "confirmed",
-          errorClass: "skipped_passage",
+          errorClass: "wrong_word",
           location: expected,
           sourceLocation: observed,
           timeMs,
           confidence,
-          message: "قفز موضع التلاوة إلى الأمام؛ أعد المقطع من بدايته.",
+          message: "طابق موضع التلاوة كلمةً مشابهة في آية أخرى؛ راجع الموضع المعلّم.",
         });
         return next;
       });
@@ -249,44 +517,37 @@ export function useTilawaSession(tier: TierName) {
     if (event.type === "position") {
       setPositionState(event.state);
       if (event.state === "locked") {
-        setExpectedWord(event.expected);
         if (event.observed[0]) {
           const word = event.observed[0].word;
-          setObservedWord((previous) =>
-            previous &&
-            previous.surah === word.surah &&
-            previous.ayah === word.ayah &&
-            previous.word === word.word
-              ? previous
-              : word,
-          );
           const location = wordLocation(word);
+          const observedIndex = passageWordLocationsRef.current.indexOf(location);
+          const replayedSkippedPosition = resolveSkipRecovery(word, event.timeMs);
+          if (replayedSkippedPosition && observedIndex >= 0) {
+            // Re-anchor the passage cursor at either accepted restart point.
+            nextExpectedPassageIndexRef.current = observedIndex;
+            ignoredWrongPositionRef.current = null;
+          }
+          if (ignoredWrongPositionRef.current) {
+            if (ignoredWrongPositionRef.current === location) {
+              const nextExpectedIndex = nextExpectedPassageIndexRef.current;
+              setExpectedWord(
+                nextExpectedIndex === null
+                  ? null
+                  : wordRefAt(passageWordLocationsRef.current, nextExpectedIndex),
+              );
+              return;
+            }
+            ignoredWrongPositionRef.current = null;
+          }
+          setExpectedWord(replayedSkippedPosition ? word : event.expected);
           const outsideSpecificPassage =
             (sessionModeRef.current === "tasmi-specific" ||
               sessionModeRef.current === "guided-study" ||
               sessionModeRef.current === "guided-recall") &&
             !passageWordLocationsRef.current.includes(location);
-          const guidedRecallCorrect =
-            sessionModeRef.current !== "guided-recall" ||
-            (event.expected && wordLocation(event.expected) === location);
-          if (
-            !outsideSpecificPassage &&
-            event.expected &&
-            passageWordLocationsRef.current.length > 0
-          ) {
-            const expectedIndex = passageWordLocationsRef.current.indexOf(
-              wordLocation(event.expected),
-            );
-            const observedIndex = passageWordLocationsRef.current.indexOf(location);
-            if (expectedIndex >= 0 && observedIndex - expectedIndex >= 3) {
-              reportSkippedPosition(
-                event.expected,
-                word,
-                event.timeMs,
-                event.observed[0].confidence,
-              );
-            }
-          }
+          const expectedIndex = event.expected
+            ? passageWordLocationsRef.current.indexOf(wordLocation(event.expected))
+            : -1;
           if (outsideSpecificPassage) {
             reportOutOfPassage(
               word,
@@ -301,7 +562,78 @@ export function useTilawaSession(tier: TierName) {
             ) {
               addRevealedLocations([wordLocation(event.expected)]);
             }
-          } else if (guidedRecallCorrect) {
+            return;
+          }
+
+          // A locked SDK candidate can appear as both expected and observed; keep our own passage cursor.
+          const nextExpectedIndex = nextExpectedPassageIndexRef.current;
+          const passageExpected =
+            nextExpectedIndex === null
+              ? null
+              : wordRefAt(passageWordLocationsRef.current, nextExpectedIndex);
+          if (
+            sessionModeRef.current === "tasmi-specific" &&
+            passageExpected &&
+            word.surah === passageExpected.surah &&
+            word.ayah !== passageExpected.ayah &&
+            nextExpectedIndex !== null &&
+            observedIndex >= 0 &&
+            Math.abs(observedIndex - nextExpectedIndex) >= 3
+          ) {
+            ignoredWrongPositionRef.current = location;
+            setExpectedWord(passageExpected);
+            addRevealedLocations([wordLocation(passageExpected)]);
+            reportWrongPosition(
+              passageExpected,
+              word,
+              event.timeMs,
+              event.observed[0].confidence,
+            );
+            return;
+          }
+
+          if (
+            sessionModeRef.current === "tasmi-specific" &&
+            nextExpectedIndex !== null &&
+            observedIndex === nextExpectedIndex
+          ) {
+            resolveWrongPositionAyah(word);
+          }
+
+          setObservedWord((previous) =>
+            previous &&
+              previous.surah === word.surah &&
+              previous.ayah === word.ayah &&
+              previous.word === word.word
+              ? previous
+              : word,
+          );
+          const skippedExpected =
+            sessionModeRef.current === "tasmi-specific" ? passageExpected : event.expected;
+          const skippedExpectedIndex =
+            sessionModeRef.current === "tasmi-specific" ? nextExpectedIndex : expectedIndex;
+          if (
+            skippedExpected &&
+            skippedExpectedIndex !== null &&
+            skippedExpectedIndex >= 0 &&
+            observedIndex - skippedExpectedIndex >= 3
+          ) {
+            reportSkippedPosition(
+              skippedExpected,
+              word,
+              event.timeMs,
+              event.observed[0].confidence,
+            );
+          }
+
+          const guidedRecallCorrect =
+            sessionModeRef.current !== "guided-recall" ||
+            replayedSkippedPosition ||
+            (event.expected && wordLocation(event.expected) === location);
+          if (guidedRecallCorrect) {
+            if (observedIndex >= 0) {
+              nextExpectedPassageIndexRef.current = observedIndex + 1;
+            }
             addObservedLocation(location);
             if (!revealedWordLocationsRef.current.has(location)) {
               const revealWord =
@@ -324,6 +656,33 @@ export function useTilawaSession(tier: TierName) {
       return;
     }
 
+    if (event.type === "checker" && isPronunciationClass(event.errorClass)) {
+      if (!tajweedEnabledRef.current || event.state === "suspected") return;
+      const location = wordLocation(event.location);
+      if (
+        passageWordLocationsRef.current.length > 0 &&
+        !passageWordLocationsRef.current.includes(location)
+      ) {
+        return;
+      }
+      const errorClass = event.errorClass;
+      setTajweedEvents((previous) => {
+        const next = new Map(previous);
+        next.set(event.id, {
+          id: event.id,
+          state: event.state,
+          errorClass,
+          location: event.location,
+          timeMs: event.timeMs,
+          confidence: event.confidence,
+          expected: event.expected,
+          observed: event.observed,
+        });
+        return next;
+      });
+      return;
+    }
+
     if (event.type !== "checker" || !isHifzError(event.errorClass)) return;
     const checkerLocation = wordLocation(event.location);
     if (
@@ -337,9 +696,30 @@ export function useTilawaSession(tier: TierName) {
       }
       return;
     }
+    const skipAyahKey = `${event.location.surah}:${event.location.ayah}`;
+    const resolvedSkipTime =
+      event.errorClass === "omitted_word" || event.errorClass === "skipped_passage"
+        ? resolvedSkipAyahsRef.current.get(skipAyahKey)
+        : undefined;
+    const eventWasAlreadyResolved =
+      resolvedSkipTime !== undefined && event.timeMs <= resolvedSkipTime;
+    const isPendingSkipChecker =
+      !eventWasAlreadyResolved &&
+      !skipRecoveryOutcomesRef.current.has(skipAyahKey) &&
+      (event.errorClass === "omitted_word" || event.errorClass === "skipped_passage") &&
+      (event.state === "confirmed" || (event.state === "suspected" && event.due));
+    if (isPendingSkipChecker) {
+      pendingSkippedCheckersRef.current.set(event.id, event);
+      setSkipRecoveryFeedback(null);
+    } else {
+      pendingSkippedCheckersRef.current.delete(event.id);
+    }
+    const storedEvent = eventWasAlreadyResolved
+      ? { ...event, state: "resolved" as const }
+      : event;
     setCheckers((previous) => {
       const next = new Map(previous);
-      next.set(event.id, event);
+      next.set(event.id, storedEvent);
       return next;
     });
     if (
@@ -361,6 +741,9 @@ export function useTilawaSession(tier: TierName) {
     addRevealedLocations,
     reportOutOfPassage,
     reportSkippedPosition,
+    reportWrongPosition,
+    resolveSkipRecovery,
+    resolveWrongPositionAyah,
     revealForRecitation,
   ]);
 
@@ -369,14 +752,30 @@ export function useTilawaSession(tier: TierName) {
     const hinted = new Set<string>();
     const observed = new Set<string>();
     setPositionMistakes(new Map());
+    pendingSkippedPositionsRef.current.clear();
+    pendingSkippedCheckersRef.current.clear();
+    skipRecoveryActionsRef.current.clear();
+    skipRecoveryOutcomesRef.current.clear();
+    resolvedSkipAyahsRef.current.clear();
+    setSkipRecoveryOutcomes(new Map());
+    setSkipRecoveryFeedback(null);
     revealedWordLocationsRef.current = revealed;
     hintedWordLocationsRef.current = hinted;
     observedWordLocationsRef.current = observed;
     setRevealedWordLocations(revealed);
     setHintedWordLocations(hinted);
     setObservedWordLocations(observed);
+    setTajweedEvents(new Map());
+    tajweedEnabledRef.current = false;
     setHintsUsedCount(0);
     setHasFinishedSession(false);
+  }, []);
+
+  const addHintedLocations = useCallback((locations: Iterable<string>) => {
+    const next = new Set(hintedWordLocationsRef.current);
+    for (const location of locations) next.add(location);
+    hintedWordLocationsRef.current = next;
+    setHintedWordLocations(next);
   }, []);
 
   const revealHintWord = useCallback(
@@ -389,31 +788,42 @@ export function useTilawaSession(tier: TierName) {
       if (!inPassage) return;
 
       addRevealedLocations([location]);
-      const nextHinted = new Set(hintedWordLocationsRef.current);
-      nextHinted.add(location);
-      hintedWordLocationsRef.current = nextHinted;
-      setHintedWordLocations(nextHinted);
+      addHintedLocations([location]);
+      // Clicking a single masked word is one hint action.
       setHintsUsedCount((count) => count + 1);
     },
-    [addRevealedLocations],
+    [addHintedLocations, addRevealedLocations],
   );
 
   const hintNextWord = useCallback(() => {
     if (!sessionModeRef.current.startsWith("tasmi-")) return;
     const wordLocations = passageWordLocationsRef.current;
     const expectedLocation = expectedWord ? wordLocation(expectedWord) : null;
+
     if (sessionModeRef.current === "tasmi-free") {
-      if (expectedLocation) revealHintWord(expectedLocation);
+      if (!expectedLocation) return;
+      if (revealedWordLocationsRef.current.has(expectedLocation)) return;
+      addRevealedLocations([expectedLocation]);
+      addHintedLocations([expectedLocation]);
+      // Free tasmi reveals one word per hint action.
+      setHintsUsedCount((count) => count + 1);
       return;
     }
 
+    // Specific tasmi reveals the next three unrevealed words, but one button
+    // press still counts as a single hint.
     const expectedIndex = expectedLocation ? wordLocations.indexOf(expectedLocation) : 0;
     const startIndex = expectedIndex >= 0 ? expectedIndex : 0;
-    const nextLocation = wordLocations
+    const upcoming = wordLocations
       .slice(startIndex)
-      .find((location) => !revealedWordLocationsRef.current.has(location));
-    if (nextLocation) revealHintWord(nextLocation);
-  }, [expectedWord, revealHintWord]);
+      .filter((location) => !revealedWordLocationsRef.current.has(location))
+      .slice(0, SPECIFIC_HINT_WORDS);
+    if (upcoming.length === 0) return;
+
+    addRevealedLocations(upcoming);
+    addHintedLocations(upcoming);
+    setHintsUsedCount((count) => count + 1);
+  }, [addHintedLocations, addRevealedLocations, expectedWord]);
 
   const ensureEngine = useCallback(async (): Promise<Tilawa> => {
     if (engineRef.current && engineTierRef.current === tier) return engineRef.current;
@@ -427,45 +837,25 @@ export function useTilawaSession(tier: TierName) {
       await oldEngine.dispose();
     }
 
-    const localRegistry = withBase(
-      {
-        ...MODEL_REGISTRY,
-        tiers: MODEL_REGISTRY.tiers.map((modelTier) => ({
-          ...modelTier,
-          base: `${modelTier.id}@${modelTier.version}/`,
-        })),
-      },
-      `${import.meta.env.BASE_URL}tilawa/models/`,
-    );
-
     const promise = (async () => {
-      const model = await loadWebModel({
-        tier,
-        registry: localRegistry,
-        onProgress: (loaded, total) =>
-          setLoadProgress({
-            stage: "model",
-            loaded,
-            total,
-            fraction: total > 0 ? loaded / total : 0,
-            fromCache: false,
-          }),
-      });
-
-      const engine = await createTilawa({
-        model,
-        reference,
-        telemetry: false,
-      });
+      const engine = await loadLocalEngine(tier, (progress) =>
+        setLoadProgress({
+          stage: "model",
+          ...progress,
+          fromCache: false,
+        }),
+      );
 
       engineRef.current = engine;
       engineTierRef.current = tier;
       setModelInfo(engine.model);
       setCachedModelTiers((previous) => new Set(previous).add(tier));
+      setOfflineSetupRequired(false);
       setLoadProgress(null);
       return engine;
     })().catch((reason: unknown) => {
       enginePromiseRef.current = null;
+      setOfflineSetupRequired(true);
       setLoadProgress(null);
       throw reason;
     });
@@ -481,6 +871,7 @@ export function useTilawaSession(tier: TierName) {
   const preload = useCallback(async () => {
     if (phase !== "idle" || preloading) return;
     setError(null);
+    setOfflineSetupRequired(false);
     setPreloading(true);
     try {
       await ensureEngine();
@@ -496,18 +887,25 @@ export function useTilawaSession(tier: TierName) {
       if (phase !== "idle") return;
 
       setError(null);
+      setOfflineSetupRequired(false);
       setPhase("starting");
       setCheckers(new Map());
       setRecitedAyahs(new Set());
       resetTasmiState();
       sessionModeRef.current = options.mode;
+      tajweedEnabledRef.current =
+        Boolean(options.tajweed) && options.mode !== "tasmi-free";
+      setTajweedEvents(new Map());
       passageWordLocationsRef.current = options.passageWordLocations ?? [];
+      nextExpectedPassageIndexRef.current =
+        passageWordLocationsRef.current.length > 0 ? 0 : null;
       setElapsedMs(0);
       setObservedWord(null);
       setExpectedWord(null);
       setPositionState("idle");
       setAudioLevel(-100);
       observedWordLocationsRef.current = new Set();
+      ignoredWrongPositionRef.current = null;
 
       let prepared: PreparedMicrophone | null = null;
       try {
@@ -526,9 +924,13 @@ export function useTilawaSession(tier: TierName) {
 
         if (options.mode !== "tasmi-free") {
           if (!options.passage) throw new Error("لم يتم تحديد المقطع المطلوب.");
-          session = engine.startMemorization(options.passage, { confirm: { after: "next-word" } });
+          session = engine.startMemorization(options.passage, {
+            confirm: { after: "next-word" },
+            countSelfCorrections: options.mode.startsWith("tasmi-"),
+            pronunciation: tajweedEnabledRef.current ? true : undefined,
+          });
         } else {
-          session = engine.startFreeRecitation();
+          session = engine.startFreeRecitation({ countSelfCorrections: true });
         }
 
         sessionRef.current = session;
@@ -623,16 +1025,19 @@ export function useTilawaSession(tier: TierName) {
     unsubscribeRef.current = null;
 
     if (session) {
-      const sessionMistakes = session
-        .mistakes()
-        .filter((mistake) => isHifzError(mistake.errorClass));
-      const finalMistakes = sessionMistakes;
+      const allFinalMistakes = session.mistakes();
+      const finalMistakes = allFinalMistakes.filter((mistake) =>
+        isHifzError(mistake.errorClass),
+      );
+      const finalTajweed = allFinalMistakes.filter((mistake) =>
+        isPronunciationClass(mistake.errorClass),
+      );
       if (
         sessionModeRef.current.startsWith("tasmi-") ||
         sessionModeRef.current === "guided-recall"
       ) {
         for (const mistake of finalMistakes) {
-          if (mistake.state !== "confirmed") continue;
+          if (mistake.state !== "confirmed" && mistake.state !== "resolved") continue;
           const location = wordLocation(mistake.location);
           const inPassage =
             sessionModeRef.current === "tasmi-free" ||
@@ -642,9 +1047,47 @@ export function useTilawaSession(tier: TierName) {
           }
         }
       }
+      if (tajweedEnabledRef.current && finalTajweed.length > 0) {
+        setTajweedEvents((previous) => {
+          const next = new Map(previous);
+          for (const event of finalTajweed) {
+            if (!isPronunciationClass(event.errorClass)) continue;
+            if (event.state === "suspected") continue;
+            const location = wordLocation(event.location);
+            if (
+              passageWordLocationsRef.current.length > 0 &&
+              !passageWordLocationsRef.current.includes(location)
+            ) {
+              continue;
+            }
+            next.set(event.id, {
+              id: event.id,
+              state: event.state,
+              errorClass: event.errorClass,
+              location: event.location,
+              timeMs: event.timeMs,
+              confidence: event.confidence,
+              expected: event.expected,
+              observed: event.observed,
+            });
+          }
+          return next;
+        });
+      }
       setCheckers((previous) => {
         const next = new Map(previous);
-        for (const mistake of finalMistakes) next.set(mistake.id, mistake);
+        for (const mistake of finalMistakes) {
+          const skipAyahKey = `${mistake.location.surah}:${mistake.location.ayah}`;
+          const resolvedSkipTime =
+            mistake.errorClass === "omitted_word" || mistake.errorClass === "skipped_passage"
+              ? resolvedSkipAyahsRef.current.get(skipAyahKey)
+              : undefined;
+          const storedMistake =
+            resolvedSkipTime !== undefined && mistake.timeMs <= resolvedSkipTime
+              ? { ...mistake, state: "resolved" as const }
+              : mistake;
+          next.set(mistake.id, storedMistake);
+        }
         return next;
       });
       setElapsedMs(session.now());
@@ -716,14 +1159,21 @@ export function useTilawaSession(tier: TierName) {
   const mistakes = useMemo(() => {
     const list: DisplayMistake[] = [];
     const positionErrorLocations = new Set(
-      [...positionMistakes.values()].map((mistake) => wordLocation(mistake.location)),
+      [...positionMistakes.values()]
+        .filter((mistake) => mistake.state !== "resolved")
+        .map((mistake) => wordLocation(mistake.location)),
     );
     for (const event of checkers.values()) {
-      if (event.state !== "confirmed") continue;
+      if (event.state !== "confirmed" && event.state !== "resolved") continue;
+      const isSkip =
+        event.errorClass === "omitted_word" || event.errorClass === "skipped_passage";
+      const ayahKey = `${event.location.surah}:${event.location.ayah}`;
+      if (isSkip && skipRecoveryOutcomes.get(ayahKey) === "corrected") continue;
+      if (event.state === "resolved" && isSkip) continue;
       if (positionErrorLocations.has(wordLocation(event.location))) continue;
       list.push({
         id: event.id,
-        state: event.state,
+        state: event.state === "resolved" ? "confirmed" : event.state,
         errorClass: event.errorClass,
         location: event.location,
         timeMs: event.timeMs,
@@ -733,20 +1183,34 @@ export function useTilawaSession(tier: TierName) {
         due: event.due,
       });
     }
-    list.push(...positionMistakes.values());
+    for (const mistake of positionMistakes.values()) {
+      if (mistake.state === "resolved") continue;
+      const isSkip =
+        mistake.errorClass === "omitted_word" || mistake.errorClass === "skipped_passage";
+      const ayahKey = `${mistake.location.surah}:${mistake.location.ayah}`;
+      if (isSkip && skipRecoveryOutcomes.get(ayahKey) === "corrected") continue;
+      list.push(mistake);
+    }
     return list.sort((left, right) => right.timeMs - left.timeMs);
-  }, [checkers, positionMistakes]);
+  }, [checkers, positionMistakes, skipRecoveryOutcomes]);
 
   const skipWarnings = useMemo(() => {
-    const warnings: DisplayMistake[] = [];
+    // Group SDK and position warnings by ayah. Prefer the position warning
+    // when it contains a detected continuation point, so the UI can offer
+    // both recovery paths instead of showing a less informative duplicate.
+    const warningsByAyah = new Map<string, DisplayMistake>();
     for (const event of checkers.values()) {
+      const isSkip =
+        event.errorClass === "omitted_word" || event.errorClass === "skipped_passage";
+      const ayahKey = `${event.location.surah}:${event.location.ayah}`;
       if (
-        (event.errorClass !== "omitted_word" && event.errorClass !== "skipped_passage") ||
+        !isSkip ||
+        skipRecoveryOutcomes.has(ayahKey) ||
         (event.state !== "confirmed" && !(event.state === "suspected" && event.due))
       ) {
         continue;
       }
-      warnings.push({
+      warningsByAyah.set(ayahKey, {
         id: event.id,
         state: event.state,
         errorClass: event.errorClass,
@@ -759,20 +1223,49 @@ export function useTilawaSession(tier: TierName) {
       });
     }
     for (const mistake of positionMistakes.values()) {
-      if (mistake.errorClass === "omitted_word" || mistake.errorClass === "skipped_passage") {
-        warnings.push(mistake);
+      const isSkip =
+        mistake.errorClass === "omitted_word" || mistake.errorClass === "skipped_passage";
+      const ayahKey = `${mistake.location.surah}:${mistake.location.ayah}`;
+      if (
+        mistake.state === "resolved" ||
+        !isSkip ||
+        skipRecoveryOutcomes.has(ayahKey)
+      ) {
+        continue;
+      }
+      const previous = warningsByAyah.get(ayahKey);
+      if (!previous || (!previous.sourceLocation && mistake.sourceLocation)) {
+        warningsByAyah.set(ayahKey, mistake);
       }
     }
-    return warnings.sort((left, right) => left.timeMs - right.timeMs);
-  }, [checkers, positionMistakes]);
+    return [...warningsByAyah.values()].sort((left, right) => left.timeMs - right.timeMs);
+  }, [checkers, positionMistakes, skipRecoveryOutcomes]);
 
   const confirmedCount = mistakes.length;
 
   const mistakesByLocation = useMemo(() => {
     const map = new Map<string, DisplayMistake>();
+    const positionErrorLocations = new Set(
+      [...positionMistakes.values()]
+        .filter((mistake) => mistake.state !== "resolved")
+        .map((mistake) => wordLocation(mistake.location)),
+    );
     for (const event of checkers.values()) {
-      if (event.state !== "confirmed" && event.state !== "suspected") continue;
+      if (
+        event.state !== "confirmed" &&
+        event.state !== "suspected"
+      ) {
+        continue;
+      }
       const key = wordLocation(event.location);
+      const ayahKey = `${event.location.surah}:${event.location.ayah}`;
+      if (
+        positionErrorLocations.has(key) ||
+        ((event.errorClass === "omitted_word" || event.errorClass === "skipped_passage") &&
+          skipRecoveryOutcomes.get(ayahKey) === "corrected")
+      ) {
+        continue;
+      }
       const previous = map.get(key);
       if (!previous || (previous.state !== "confirmed" && event.state === "confirmed")) {
         map.set(key, {
@@ -789,10 +1282,36 @@ export function useTilawaSession(tier: TierName) {
       }
     }
     for (const mistake of positionMistakes.values()) {
-      map.set(wordLocation(mistake.location), mistake);
+      const ayahKey = `${mistake.location.surah}:${mistake.location.ayah}`;
+      const isCorrectedSkip =
+        (mistake.errorClass === "omitted_word" || mistake.errorClass === "skipped_passage") &&
+        skipRecoveryOutcomes.get(ayahKey) === "corrected";
+      if (mistake.state !== "resolved" && !isCorrectedSkip) {
+        map.set(wordLocation(mistake.location), mistake);
+      }
     }
     return map;
-  }, [checkers, positionMistakes]);
+  }, [checkers, positionMistakes, skipRecoveryOutcomes]);
+
+  const tajweedList = useMemo(
+    () => [...tajweedEvents.values()].sort((left, right) => left.timeMs - right.timeMs),
+    [tajweedEvents],
+  );
+  const tajweedByLocation = useMemo(() => {
+    const map = new Map<string, DisplayTajweedEvent>();
+    for (const event of tajweedEvents.values()) {
+      if (event.state !== "confirmed" && event.state !== "uncertain") continue;
+      const key = wordLocation(event.location);
+      const previous = map.get(key);
+      if (!previous || (previous.state !== "confirmed" && event.state === "confirmed")) {
+        map.set(key, event);
+      }
+    }
+    return map;
+  }, [tajweedEvents]);
+  const tajweedConfirmedCount = tajweedList.filter(
+    (event) => event.state === "confirmed",
+  ).length;
 
   const expectedLocation = expectedWord ? wordLocation(expectedWord) : null;
   const expectedIndex = expectedLocation
@@ -801,15 +1320,15 @@ export function useTilawaSession(tier: TierName) {
   const canHint =
     sessionModeRef.current === "tasmi-free"
       ? Boolean(
-          expectedLocation &&
-            !revealedWordLocations.has(expectedLocation),
-        )
+        expectedLocation &&
+        !revealedWordLocations.has(expectedLocation),
+      )
       : sessionModeRef.current === "tasmi-specific" &&
-        passageWordLocationsRef.current
-          .slice(expectedIndex >= 0 ? expectedIndex : 0)
-          .some(
-            (location) => !revealedWordLocations.has(location),
-          );
+      passageWordLocationsRef.current
+        .slice(expectedIndex >= 0 ? expectedIndex : 0)
+        .some(
+          (location) => !revealedWordLocations.has(location),
+        );
   const mistakeLocations = new Set(mistakes.map((mistake) => wordLocation(mistake.location)));
   const observedMistakeCount = [...mistakeLocations].filter((location) =>
     observedWordLocations.has(location),
@@ -821,8 +1340,8 @@ export function useTilawaSession(tier: TierName) {
   const accuracyPercent =
     accuracyTotal > 0
       ? Math.round(
-          (Math.max(0, observedWordLocations.size - observedMistakeCount) / accuracyTotal) * 100,
-        )
+        (Math.max(0, observedWordLocations.size - observedMistakeCount) / accuracyTotal) * 100,
+      )
       : null;
 
   return {
@@ -832,12 +1351,19 @@ export function useTilawaSession(tier: TierName) {
     modelCacheChecked,
     modelCached: cachedModelTiers.has(tier),
     error,
+    offlineSetupRequired,
     positionState,
     observedWord,
     expectedWord,
     mistakes,
     skipWarnings,
+    skipRecoveryFeedback,
+    dismissSkipRecoveryFeedback,
+    chooseSkipRecovery,
     mistakesByLocation,
+    tajweedEvents: tajweedList,
+    tajweedByLocation,
+    tajweedConfirmedCount,
     confirmedCount,
     recitedCount: recitedAyahs.size,
     recitedAyahLocations: recitedAyahs,
@@ -845,6 +1371,7 @@ export function useTilawaSession(tier: TierName) {
     hintedWordLocations,
     observedWordLocations,
     hintsUsedCount,
+    hintedWordsCount: hintedWordLocations.size,
     hasFinishedSession,
     canHint,
     accuracyPercent,

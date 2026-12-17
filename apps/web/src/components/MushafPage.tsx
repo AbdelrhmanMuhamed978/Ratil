@@ -2,7 +2,12 @@ import { Fragment } from "react";
 import type { CSSProperties } from "react";
 import type { PageAyah } from "../lib/quran";
 import { formatArabicDigits, wordLocation } from "../lib/quran";
-import type { DisplayMistake, Passage } from "../hooks/useTilawaSession";
+import type {
+  DisplayMistake,
+  DisplayTajweedEvent,
+  Passage,
+} from "../hooks/useTilawaSession";
+import { PRONUNCIATION_LABELS, tajweedTone } from "../lib/tajweed";
 
 interface MushafPageProps {
   page: number;
@@ -10,6 +15,7 @@ interface MushafPageProps {
   observed: string | null;
   expected: string | null;
   mistakes: Map<string, DisplayMistake>;
+  tajweed: Map<string, DisplayTajweedEvent>;
   listening: boolean;
   tasmiSubMode: "free" | "specific" | null;
   passage: Passage | null;
@@ -25,6 +31,7 @@ function wordClass(
   observed: string | null,
   expected: string | null,
   mistakes: Map<string, DisplayMistake>,
+  tajweed: DisplayTajweedEvent | undefined,
   hintedWordLocations: Set<string>,
   masked: boolean,
 ): string {
@@ -34,6 +41,9 @@ function wordClass(
   const mistake = mistakes.get(location);
   if (mistake) {
     classes.push(mistake.state === "confirmed" ? "is-wrong" : "is-due");
+  }
+  if (tajweed) {
+    classes.push("is-tajweed", `tajweed-${tajweedTone(tajweed.errorClass)}`);
   }
   if (hintedWordLocations.has(location)) classes.push("is-hinted");
   if (masked) classes.push("is-masked");
@@ -46,6 +56,7 @@ export function MushafPage({
   observed,
   expected,
   mistakes,
+  tajweed,
   listening,
   tasmiSubMode,
   passage,
@@ -136,6 +147,11 @@ export function MushafPage({
                             !revealedWordLocations.has(location)) ||
                           (tasmiSubMode === "free" &&
                             !revealedWordLocations.has(location)));
+                      // Never leak a tajweed marker through a masked word.
+                      const tajweedEvent = masked ? undefined : tajweed.get(location);
+                      const tajweedNote = tajweedEvent
+                        ? ` · تنبيه تجويد: ${PRONUNCIATION_LABELS[tajweedEvent.errorClass]}`
+                        : "";
                       return (
                         <span
                           key={location}
@@ -144,6 +160,7 @@ export function MushafPage({
                             observed,
                             expected,
                             mistakes,
+                            tajweedEvent,
                             hintedWordLocations,
                             masked,
                           )}
@@ -151,7 +168,7 @@ export function MushafPage({
                           title={
                             masked && hintsEnabled
                               ? "انقر لكشف هذه الكلمة كتلميح"
-                              : `${entry.surah.name} · ${formatArabicDigits(entry.ayah.number)} · كلمة ${formatArabicDigits(wordIndex + 1)}`
+                              : `${entry.surah.name} · ${formatArabicDigits(entry.ayah.number)} · كلمة ${formatArabicDigits(wordIndex + 1)}${tajweedNote}`
                           }
                           role={masked && hintsEnabled ? "button" : undefined}
                           tabIndex={masked && hintsEnabled ? 0 : undefined}
