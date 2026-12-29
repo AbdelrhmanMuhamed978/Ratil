@@ -12,6 +12,7 @@ import {
   AnimatedThemeToggler,
   runThemeViewTransition,
 } from "./components/ui/animated-theme-toggler";
+import MetallicPaint from "./components/ui/MetallicPaint";
 import { NavigationDrawer, type NavigationTab } from "./components/NavigationDrawer";
 import { OfflineSetupDialog } from "./components/OfflineSetupDialog";
 import { RecitationBar } from "./components/RecitationBar";
@@ -2549,13 +2550,26 @@ export default function App() {
       <header className="topbar">
         <div className="topbar-start">
           <div className="brand">
-            <img
-              className="brand-mark"
-              src={`${import.meta.env.BASE_URL}icons/icon-192.png`}
-              alt="شعار فرقان"
-              width={40}
-              height={40}
-            />
+            <div className="brand-mark-metallic">
+              <img
+                className="brand-mark-bg"
+                src={`${import.meta.env.BASE_URL}icons/logo-bg.png`}
+                alt=""
+                aria-hidden="true"
+                width={42}
+                height={42}
+              />
+              <MetallicPaint
+                className="brand-mark-fg"
+                imageSrc={`${import.meta.env.BASE_URL}icons/logo-mark.png`}
+                color="#39d7a9"
+                edgeBend={0.9}
+                density={2.5}
+                scale={0.68}
+                lightMode={false}
+                ariaLabel="شعار فرقان"
+              />
+            </div>
             <div className="brand-copy">
               <span className="brand-title">فرقان</span>
             </div>

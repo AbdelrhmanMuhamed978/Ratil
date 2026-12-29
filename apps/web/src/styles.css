@@ -610,6 +610,28 @@ a:hover {
   object-fit: contain;
 }
 
+.brand-mark-metallic {
+  position: relative;
+  width: 42px;
+  height: 42px;
+  flex: none;
+}
+
+.brand-mark-bg {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+  display: block;
+  pointer-events: none;
+}
+
+.brand-mark-fg {
+  position: relative;
+  z-index: 1;
+}
+
 .brand-title {
   font-family: var(--font-quran);
   font-size: 21px;
