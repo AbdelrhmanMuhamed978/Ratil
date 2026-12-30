@@ -57,6 +57,16 @@ export interface AutoSurahInfo {
 
 export type AutoPhase = "discovering" | "locked";
 
+export interface PendingSurahSwitch {
+  surah: number;
+  ayah: number;
+  word: WordRef;
+}
+
+export interface UseTilawaSessionOptions {
+  promptOnReadingSurahSwitch?: boolean;
+}
+
 export interface StartOptions {
   mode:
     | "memorization"
@@ -155,7 +165,11 @@ function isWordAfter(candidate: WordRef, baseline: WordRef): boolean {
   return candidate.word > baseline.word;
 }
 
-export function useTilawaSession(tier: TierName) {
+export function useTilawaSession(
+  tier: TierName,
+  options?: UseTilawaSessionOptions,
+) {
+  const promptOnReadingSurahSwitch = options?.promptOnReadingSurahSwitch ?? true;
   const [phase, setPhase] = useState<SessionPhase>("idle");
   const [loadProgress, setLoadProgress] = useState<LoadProgress | null>(null);
   const [modelInfo, setModelInfo] = useState<TilawaModelInfo | null>(null);
@@ -183,6 +197,7 @@ export function useTilawaSession(tier: TierName) {
   const [endedByInactivity, setEndedByInactivity] = useState(false);
   const [autoPhase, setAutoPhase] = useState<AutoPhase | null>(null);
   const [autoLockedSurah, setAutoLockedSurah] = useState<number | null>(null);
+  const [pendingSurahSwitch, setPendingSurahSwitch] = useState<PendingSurahSwitch | null>(null);
   const [recitedSurahs, setRecitedSurahs] = useState<number[]>([]);
   const [elapsedMs, setElapsedMs] = useState(0);
   const [audioLevel, setAudioLevel] = useState(-100);
@@ -200,6 +215,17 @@ export function useTilawaSession(tier: TierName) {
   const resolveAutoSurahRef = useRef<StartOptions["resolveAutoSurah"]>(undefined);
   const autoPhaseRef = useRef<AutoPhase | null>(null);
   const autoLockedSurahRef = useRef<number | null>(null);
+  const promptOnReadingSurahSwitchRef = useRef<boolean>(promptOnReadingSurahSwitch);
+  promptOnReadingSurahSwitchRef.current = promptOnReadingSurahSwitch;
+  const pendingSurahSwitchRef = useRef<PendingSurahSwitch | null>(null);
+  const otherSurahCandidateRef = useRef<{
+    surah: number;
+    firstAyah: number;
+    lastLoc: string;
+    latestWord: WordRef;
+    count: number;
+  } | null>(null);
+  const dismissedSwitchSurahRef = useRef<number | null>(null);
   const tasmiLockedSurahRef = useRef<number | null>(null);
   const lastAcceptedTasmiWordRef = useRef<WordRef | null>(null);
   const autoEndAyahRef = useRef<number>(0);
@@ -693,6 +719,10 @@ export function useTilawaSession(tier: TierName) {
           ? { surah: completedSurah, lastAyah: completedLastAyah }
           : null;
       autoDiscoveryRef.current = null;
+      otherSurahCandidateRef.current = null;
+      dismissedSwitchSurahRef.current = null;
+      pendingSurahSwitchRef.current = null;
+      setPendingSurahSwitch(null);
       autoPhaseRef.current = "discovering";
       autoLockedSurahRef.current = null;
       tasmiLockedSurahRef.current = null;
@@ -750,6 +780,7 @@ export function useTilawaSession(tier: TierName) {
         setRevealedWordLocations(filtered);
       }
 
+      const wasLocked = autoPhaseRef.current === "locked";
       const memSession = engine.startMemorization(info.passage, {
         confirm: { after: "next-word" },
         countSelfCorrections: mode === "tasmi-auto",
@@ -758,6 +789,10 @@ export function useTilawaSession(tier: TierName) {
 
       justCompletedSurahRef.current = null;
       autoDiscoveryRef.current = null;
+      otherSurahCandidateRef.current = null;
+      dismissedSwitchSurahRef.current = null;
+      pendingSurahSwitchRef.current = null;
+      setPendingSurahSwitch(null);
       autoPhaseRef.current = "locked";
       autoLockedSurahRef.current = surah;
       if (mode === "tasmi-auto") {
@@ -776,10 +811,54 @@ export function useTilawaSession(tier: TierName) {
         previous.includes(surah) ? previous : [...previous, surah],
       );
 
-      swapActiveSession(memSession, false);
+      swapActiveSession(memSession, wasLocked);
     },
     [swapActiveSession],
   );
+
+  const confirmSurahSwitch = useCallback(() => {
+    const pending = pendingSurahSwitchRef.current;
+    if (!pending) return;
+    if (sessionModeRef.current !== "reading-auto") return;
+
+    if (autoEndTimerRef.current !== null) {
+      window.clearTimeout(autoEndTimerRef.current);
+      autoEndTimerRef.current = null;
+    }
+
+    const loc = wordLocation(pending.word);
+    lastRecognizedAtRef.current = Date.now();
+    lastRecognizedLocRef.current = loc;
+    setObservedWord(pending.word);
+    setExpectedWord(null);
+    addObservedLocation(loc);
+    setRecitedAyahs((previous) => {
+      const key = `${pending.word.surah}:${pending.word.ayah}`;
+      if (previous.has(key)) return previous;
+      const next = new Set(previous);
+      next.add(key);
+      return next;
+    });
+    lockAutoSurah(pending.surah, pending.ayah, pending.word);
+  }, [addObservedLocation, lockAutoSurah]);
+
+  const dismissSurahSwitch = useCallback(() => {
+    const pending = pendingSurahSwitchRef.current;
+    if (!pending) return;
+    dismissedSwitchSurahRef.current = pending.surah;
+    otherSurahCandidateRef.current = null;
+    pendingSurahSwitchRef.current = null;
+    setPendingSurahSwitch(null);
+  }, []);
+
+  useEffect(() => {
+    if (!promptOnReadingSurahSwitch && pendingSurahSwitchRef.current !== null) {
+      pendingSurahSwitchRef.current = null;
+      otherSurahCandidateRef.current = null;
+      dismissedSwitchSurahRef.current = null;
+      setPendingSurahSwitch(null);
+    }
+  }, [promptOnReadingSurahSwitch]);
 
   const handleEvent = useCallback((event: EngineEvent) => {
     const isAutoMode =
@@ -813,6 +892,80 @@ export function useTilawaSession(tier: TierName) {
             word.surah !== tasmiLockedSurahRef.current
           ) {
             return;
+          }
+
+          // While locked onto a Surah in Reading Auto mode:
+          // - If mid-Surah switch prompt is disabled, stay strictly voice-locked
+          //   on the current Surah until it finishes or the session ends.
+          // - If enabled, require 2 distinct words in another Surah before showing
+          //   a top confirmation banner, keeping the current page/highlight intact.
+          if (
+            sessionModeRef.current === "reading-auto" &&
+            isAutoLocked &&
+            autoLockedSurahRef.current !== null
+          ) {
+            if (word.surah !== autoLockedSurahRef.current) {
+              if (!promptOnReadingSurahSwitchRef.current) {
+                return;
+              }
+              lastRecognizedAtRef.current = Date.now();
+              if (dismissedSwitchSurahRef.current === word.surah) {
+                return;
+              }
+              if (
+                dismissedSwitchSurahRef.current !== null &&
+                word.surah !== dismissedSwitchSurahRef.current
+              ) {
+                dismissedSwitchSurahRef.current = null;
+              }
+              const candidate = otherSurahCandidateRef.current;
+              if (candidate && candidate.surah === word.surah) {
+                if (candidate.lastLoc !== location) {
+                  candidate.lastLoc = location;
+                  candidate.latestWord = word;
+                  candidate.count += 1;
+                }
+                if (candidate.count >= 2) {
+                  const nextPending: PendingSurahSwitch = {
+                    surah: word.surah,
+                    ayah: candidate.firstAyah,
+                    word,
+                  };
+                  pendingSurahSwitchRef.current = nextPending;
+                  setPendingSurahSwitch((prev) =>
+                    prev &&
+                      prev.surah === nextPending.surah &&
+                      prev.ayah === nextPending.ayah &&
+                      prev.word.ayah === nextPending.word.ayah &&
+                      prev.word.word === nextPending.word.word
+                      ? prev
+                      : nextPending,
+                  );
+                }
+              } else {
+                otherSurahCandidateRef.current = {
+                  surah: word.surah,
+                  firstAyah: word.ayah,
+                  lastLoc: location,
+                  latestWord: word,
+                  count: 1,
+                };
+              }
+              return;
+            }
+
+            // Reciter is on (or returned to) the current locked Surah: clear any
+            // pending switch prompt or dismissal for another Surah.
+            if (otherSurahCandidateRef.current !== null) {
+              otherSurahCandidateRef.current = null;
+            }
+            if (dismissedSwitchSurahRef.current !== null) {
+              dismissedSwitchSurahRef.current = null;
+            }
+            if (pendingSurahSwitchRef.current !== null) {
+              pendingSurahSwitchRef.current = null;
+              setPendingSurahSwitch(null);
+            }
           }
 
           const isTasmi = sessionModeRef.current.startsWith("tasmi-");
@@ -1040,6 +1193,14 @@ export function useTilawaSession(tier: TierName) {
       ) {
         return;
       }
+      if (
+        sessionModeRef.current === "reading-auto" &&
+        isAutoLocked &&
+        autoLockedSurahRef.current !== null &&
+        event.location.surah !== autoLockedSurahRef.current
+      ) {
+        return;
+      }
       const tasmiCheckerAnchor =
         sessionModeRef.current.startsWith("tasmi-") && (!isAutoMode || isAutoLocked)
           ? lastAcceptedTasmiWordRef.current
@@ -1082,6 +1243,14 @@ export function useTilawaSession(tier: TierName) {
     if (
       tasmiLockedSurahRef.current !== null &&
       event.location.surah !== tasmiLockedSurahRef.current
+    ) {
+      return;
+    }
+    if (
+      sessionModeRef.current === "reading-auto" &&
+      isAutoLocked &&
+      autoLockedSurahRef.current !== null &&
+      event.location.surah !== autoLockedSurahRef.current
     ) {
       return;
     }
@@ -1370,6 +1539,10 @@ export function useTilawaSession(tier: TierName) {
       autoEndAyahRef.current = 0;
       autoEndWordCountRef.current = 0;
       autoDiscoveryRef.current = null;
+      otherSurahCandidateRef.current = null;
+      dismissedSwitchSurahRef.current = null;
+      pendingSurahSwitchRef.current = null;
+      setPendingSurahSwitch(null);
       justCompletedSurahRef.current = null;
       autoSegmentIdRef.current = 0;
       accumulatedElapsedMsRef.current = 0;
@@ -1568,6 +1741,10 @@ export function useTilawaSession(tier: TierName) {
     tasmiLockedSurahRef.current = null;
     lastAcceptedTasmiWordRef.current = null;
     autoDiscoveryRef.current = null;
+    otherSurahCandidateRef.current = null;
+    dismissedSwitchSurahRef.current = null;
+    pendingSurahSwitchRef.current = null;
+    setPendingSurahSwitch(null);
     justCompletedSurahRef.current = null;
     setAutoPhase(null);
     setAutoLockedSurah(null);
@@ -1591,6 +1768,10 @@ export function useTilawaSession(tier: TierName) {
     setExpectedWord(null);
     setAutoPhase(null);
     setAutoLockedSurah(null);
+    otherSurahCandidateRef.current = null;
+    dismissedSwitchSurahRef.current = null;
+    pendingSurahSwitchRef.current = null;
+    setPendingSurahSwitch(null);
     tasmiLockedSurahRef.current = null;
     lastAcceptedTasmiWordRef.current = null;
     setEndedByInactivity(false);
@@ -1893,6 +2074,9 @@ export function useTilawaSession(tier: TierName) {
     recitedSurahs,
     autoPhase,
     autoLockedSurah,
+    pendingSurahSwitch,
+    confirmSurahSwitch,
+    dismissSurahSwitch,
     unlockAutoSurah,
     revealedWordLocations,
     furthestRecitedWord,

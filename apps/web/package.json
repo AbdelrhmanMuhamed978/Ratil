@@ -6,6 +6,7 @@
   "scripts": {
     "dev": "vite",
     "build": "tsc --noEmit && vite build",
+    "build:electron": "tsc --noEmit && vite build --mode electron",
     "typecheck": "tsc --noEmit",
     "preview": "vite preview",
     "deploy": "pnpm typecheck && vite build --mode github-pages && gh-pages -d dist"

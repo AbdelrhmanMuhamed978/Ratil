@@ -3,6 +3,7 @@ import react from "@vitejs/plugin-react";
 import { VitePWA } from "vite-plugin-pwa";
 
 export default defineConfig(({ mode }) => {
+  const isElectron = mode === "electron";
   const base = mode === "github-pages" ? "/Ratil/" : "/";
   const audioPath = `${base.replace(/\//g, "\\/")}__audio\\/.*\\.mp3$`;
 
@@ -11,9 +12,10 @@ export default defineConfig(({ mode }) => {
     plugins: [
       react(),
       VitePWA({
+        disable: isElectron,
         registerType: "autoUpdate",
         manifest: {
-          name: "فرقان — متابعة التلاوة والتسميع",
+          name: "فرقان",
           short_name: "فرقان",
           lang: "ar",
           dir: "rtl",

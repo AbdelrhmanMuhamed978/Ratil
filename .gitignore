@@ -1,5 +1,6 @@
 node_modules/
 dist/
+desktop app/release/
 .tmp/
 .DS_Store
 *.local

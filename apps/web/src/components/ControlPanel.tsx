@@ -56,6 +56,8 @@ interface ControlPanelProps {
   onHideStageFooterChange: (hidden: boolean) => void;
   scrollTracking: boolean;
   onScrollTrackingChange: (enabled: boolean) => void;
+  promptOnReadingSurahSwitch: boolean;
+  onPromptOnReadingSurahSwitchChange: (enabled: boolean) => void;
   error: string | null;
   elapsedMs: number;
   recitedCount: number;
@@ -120,6 +122,8 @@ export function ControlPanel({
   onHideStageFooterChange,
   scrollTracking,
   onScrollTrackingChange,
+  promptOnReadingSurahSwitch,
+  onPromptOnReadingSurahSwitchChange,
   error,
   elapsedMs,
   recitedCount,
@@ -413,6 +417,19 @@ export function ControlPanel({
             onChange={(event) => onScrollTrackingChange(event.target.checked)}
           />
           <span>التتبع</span>
+        </label>
+        <label
+          className="range-toggle"
+          title="في التلاوة التلقائية: عرض تنبيه في الأعلى للتبديل عند الانتقال بالصوت إلى سورة أخرى؛ وعند إلغائه تبقى السورة مقفلة صوتيًا حتى نهايتها أو إنهاء الجلسة"
+        >
+          <input
+            type="checkbox"
+            checked={promptOnReadingSurahSwitch}
+            onChange={(event) =>
+              onPromptOnReadingSurahSwitchChange(event.target.checked)
+            }
+          />
+          <span>التنبيه عند الانتقال لسورة أخرى أثناء التلاوة</span>
         </label>
         <label className="range-toggle">
           <input

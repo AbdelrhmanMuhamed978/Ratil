@@ -16,6 +16,7 @@ import {
 interface FirstRunDialogProps {
   open: boolean;
   online: boolean;
+  isDesktop?: boolean;
   tier: TierName;
   onTierChange: (tier: TierName) => void;
   modelCacheChecked: boolean;
@@ -35,6 +36,7 @@ interface FirstRunDialogProps {
 export function FirstRunDialog({
   open,
   online,
+  isDesktop = false,
   tier,
   onTierChange,
   modelCacheChecked,
@@ -53,9 +55,9 @@ export function FirstRunDialog({
   const dialogRef = useRef<HTMLDialogElement>(null);
   const [step, setStep] = useState<"welcome" | "setup">("welcome");
 
-  const fontsComplete = cachedFontCount >= TOTAL_QCF_PAGES;
+  const fontsComplete = isDesktop || cachedFontCount >= TOTAL_QCF_PAGES;
   const needsModel = !modelCached;
-  const needsFonts = downloadFontsOnStart && !fontsComplete;
+  const needsFonts = !isDesktop && downloadFontsOnStart && !fontsComplete;
   const busy = preloading || fontPackDownloading;
 
   const modelPercent = loadProgress
@@ -273,40 +275,42 @@ export function FirstRunDialog({
               ) : null}
             </div>
 
-            {/* Font Pack Download Checkbox directly underneath */}
-            <div className="setup-section">
-              <label
-                className={`setup-checkbox-card ${
-                  downloadFontsOnStart ? "is-checked" : ""
-                } ${fontsComplete ? "is-complete" : ""}`}
-              >
-                <input
-                  type="checkbox"
-                  checked={downloadFontsOnStart}
-                  onChange={(event) => onDownloadFontsOnStartChange(event.target.checked)}
-                  disabled={busy}
-                />
-                <span className="setup-checkbox-box" aria-hidden="true">
-                  {downloadFontsOnStart ? <CheckIcon size={13} /> : null}
-                </span>
-                <div className="setup-checkbox-copy">
-                  <div className="setup-radio-head">
-                    <strong>تحميل حزمة خطوط المصحف كاملة عند التشغيل</strong>
-                    {fontsComplete ? (
-                      <span className="setup-tag is-success">
-                        <CheckIcon size={12} /> محفوظة (٦٠٤/٦٠٤)
-                      </span>
-                    ) : (
-                      <span className="setup-tag">٦٠٤ صفحات · مدمجة محليًا</span>
-                    )}
+            {/* Font Pack Download Checkbox directly underneath (web mode only) */}
+            {!isDesktop ? (
+              <div className="setup-section">
+                <label
+                  className={`setup-checkbox-card ${
+                    downloadFontsOnStart ? "is-checked" : ""
+                  } ${fontsComplete ? "is-complete" : ""}`}
+                >
+                  <input
+                    type="checkbox"
+                    checked={downloadFontsOnStart}
+                    onChange={(event) => onDownloadFontsOnStartChange(event.target.checked)}
+                    disabled={busy}
+                  />
+                  <span className="setup-checkbox-box" aria-hidden="true">
+                    {downloadFontsOnStart ? <CheckIcon size={13} /> : null}
+                  </span>
+                  <div className="setup-checkbox-copy">
+                    <div className="setup-radio-head">
+                      <strong>تحميل حزمة خطوط المصحف كاملة عند التشغيل</strong>
+                      {fontsComplete ? (
+                        <span className="setup-tag is-success">
+                          <CheckIcon size={12} /> محفوظة (٦٠٤/٦٠٤)
+                        </span>
+                      ) : (
+                        <span className="setup-tag">٦٠٤ صفحات · مدمجة محليًا</span>
+                      )}
+                    </div>
+                    <p>
+                      يحفظ خطوط مصحف المدينة في ذاكرة المتصفح لتقليب فوري دون انتظار وبلا إنترنت.
+                      عند عدم تفعيله تُحمَّل كل صفحة تلقائيًا عند فتحها.
+                    </p>
                   </div>
-                  <p>
-                    يحفظ خطوط مصحف المدينة في ذاكرة المتصفح لتقليب فوري دون انتظار وبلا إنترنت.
-                    عند عدم تفعيله تُحمَّل كل صفحة تلقائيًا عند فتحها.
-                  </p>
-                </div>
-              </label>
-            </div>
+                </label>
+              </div>
+            ) : null}
 
             {error ? (
               <p className="first-run-error" role="alert">

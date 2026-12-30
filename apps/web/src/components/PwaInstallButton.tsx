@@ -35,7 +35,9 @@ export function PwaInstallButton({ variant = "button" }: PwaInstallButtonProps) 
     }
   }
 
-  if (installed) return null;
+  const isElectron =
+    typeof navigator !== "undefined" && /\bElectron\b/i.test(navigator.userAgent);
+  if (installed || isElectron) return null;
 
   return (
     <>

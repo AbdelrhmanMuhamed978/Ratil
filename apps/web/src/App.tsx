@@ -123,6 +123,7 @@ interface AppPreferences {
   hideSessionSummary: boolean;
   hideStageFooter: boolean;
   scrollTracking: boolean;
+  promptOnReadingSurahSwitch: boolean;
 }
 
 interface HistoryStartDraft {
@@ -149,6 +150,8 @@ const GUIDED_INTRO_STORAGE_KEY = "ratil.guided-intro-seen.v1";
 const APP_PREFERENCES_STORAGE_KEY = "ratil.preferences.v1";
 const FIRST_RUN_STORAGE_KEY = "ratil.first-run-complete.v2";
 const EMPTY_TAJWEED = new Map<string, DisplayTajweedEvent>();
+const IS_ELECTRON_DESKTOP =
+  typeof navigator !== "undefined" && /\bElectron\b/i.test(navigator.userAgent);
 
 function readFirstRunComplete(): boolean {
   try {
@@ -192,6 +195,7 @@ function readAppPreferences(): AppPreferences {
     hideSessionSummary: false,
     hideStageFooter: false,
     scrollTracking: true,
+    promptOnReadingSurahSwitch: true,
   };
   try {
     const stored = window.localStorage.getItem(APP_PREFERENCES_STORAGE_KEY);
@@ -218,14 +222,14 @@ function readAppPreferences(): AppPreferences {
           : defaults.mode,
       readingSubMode:
         saved.readingSubMode === "auto" ||
-        saved.readingSubMode === "free" ||
-        saved.readingSubMode === "specific"
+          saved.readingSubMode === "free" ||
+          saved.readingSubMode === "specific"
           ? saved.readingSubMode
           : defaults.readingSubMode,
       tasmiSubMode:
         saved.tasmiSubMode === "auto" ||
-        saved.tasmiSubMode === "free" ||
-        saved.tasmiSubMode === "specific"
+          saved.tasmiSubMode === "free" ||
+          saved.tasmiSubMode === "specific"
           ? saved.tasmiSubMode
           : defaults.tasmiSubMode,
       specificRangeEnabled:
@@ -241,9 +245,9 @@ function readAppPreferences(): AppPreferences {
       theme: saved.theme === "dark" || saved.theme === "light" ? saved.theme : defaults.theme,
       lightTheme:
         saved.lightTheme === "green" ||
-        saved.lightTheme === "blue" ||
-        saved.lightTheme === "red" ||
-        saved.lightTheme === "classic"
+          saved.lightTheme === "blue" ||
+          saved.lightTheme === "red" ||
+          saved.lightTheme === "classic"
           ? saved.lightTheme
           : defaults.lightTheme,
       readingColor:
@@ -291,6 +295,10 @@ function readAppPreferences(): AppPreferences {
         typeof saved.scrollTracking === "boolean"
           ? saved.scrollTracking
           : defaults.scrollTracking,
+      promptOnReadingSurahSwitch:
+        typeof saved.promptOnReadingSurahSwitch === "boolean"
+          ? saved.promptOnReadingSurahSwitch
+          : defaults.promptOnReadingSurahSwitch,
     };
   } catch (reason) {
     console.warn("تعذر استعادة تفضيلات الجلسة المحفوظة.", reason);
@@ -420,6 +428,9 @@ export default function App() {
   const [scrollTracking, setScrollTracking] = useState(
     initialPreferences.scrollTracking,
   );
+  const [promptOnReadingSurahSwitch, setPromptOnReadingSurahSwitch] = useState(
+    initialPreferences.promptOnReadingSurahSwitch,
+  );
   const [tasmiReviewVisible, setTasmiReviewVisible] = useState(false);
   const [retryQueue, setRetryQueue] = useState<Passage[]>([]);
   const [sidebarTab, setSidebarTab] = useState<SidebarTab>("session");
@@ -464,8 +475,9 @@ export default function App() {
   const [offlineReady, setOfflineReady] = useState(
     () =>
       typeof navigator !== "undefined" &&
-      "serviceWorker" in navigator &&
-      navigator.serviceWorker.controller !== null,
+      (/\bElectron\b/i.test(navigator.userAgent) ||
+        ("serviceWorker" in navigator &&
+          navigator.serviceWorker.controller !== null)),
   );
   const summaryDialogRef = useRef<HTMLDialogElement>(null);
   const guidedStepDialogRef = useRef<HTMLDialogElement>(null);
@@ -534,7 +546,7 @@ export default function App() {
   const historyStartDraftRef = useRef<HistoryStartDraft | null>(null);
   const guidedHistoryGroupRef = useRef<GuidedHistoryGroup | null>(null);
 
-  const session = useTilawaSession(tier);
+  const session = useTilawaSession(tier, { promptOnReadingSurahSwitch });
   const sessionErrorMessage = session.offlineSetupRequired
     ? "تعذر تجهيز نموذج التلاوة. تحقق من اتصال الإنترنت ثم أعد المحاولة؛ يلزم الاتصال مرة واحدة فقط لحفظ النموذج للاستخدام دون إنترنت."
     : session.error;
@@ -558,8 +570,13 @@ export default function App() {
     };
   }, []);
 
-  // Check cached QCF V2 page font count on mount before any auto-download decision
+  // Check cached QCF V2 page font count on mount (web only; Electron serves directly from disk)
   useEffect(() => {
+    if (IS_ELECTRON_DESKTOP) {
+      setCachedFontCount(TOTAL_QCF_PAGES);
+      setFontCacheChecked(true);
+      return;
+    }
     let cancelled = false;
     void getCachedQcfFontCount(mushafLayout?.fontBaseUrl).then((count) => {
       if (!cancelled) {
@@ -573,7 +590,7 @@ export default function App() {
   }, [mushafLayout?.fontBaseUrl]);
 
   const startFontPackDownload = useCallback(async () => {
-    if (fontPackRunningRef.current) return;
+    if (IS_ELECTRON_DESKTOP || fontPackRunningRef.current) return;
     fontPackRunningRef.current = true;
     setFontPackDownloading(true);
     void requestPersistentStorage();
@@ -592,9 +609,10 @@ export default function App() {
     }
   }, [mushafLayout?.fontBaseUrl]);
 
-  // Auto-cache bundled local fonts on startup once cache check has finished
+  // Auto-cache bundled local fonts on startup in web mode once cache check has finished
   useEffect(() => {
     if (
+      IS_ELECTRON_DESKTOP ||
       firstRunOpen ||
       !fontCacheChecked ||
       !downloadFontsOnStart ||
@@ -619,7 +637,7 @@ export default function App() {
     if (!session.modelCached) {
       await session.preload();
     }
-    if (downloadFontsOnStart && cachedFontCount < TOTAL_QCF_PAGES) {
+    if (!IS_ELECTRON_DESKTOP && downloadFontsOnStart && cachedFontCount < TOTAL_QCF_PAGES) {
       await startFontPackDownload();
     }
   }, [
@@ -929,6 +947,7 @@ export default function App() {
           hideSessionSummary,
           hideStageFooter,
           scrollTracking,
+          promptOnReadingSurahSwitch,
         } satisfies AppPreferences),
       );
     } catch (reason) {
@@ -945,6 +964,7 @@ export default function App() {
     hideAddedWordCards,
     hideStageFooter,
     scrollTracking,
+    promptOnReadingSurahSwitch,
     mode,
     page,
     readingColor,
@@ -1198,7 +1218,7 @@ export default function App() {
   const wordPage =
     followWord && followWordInPassage
       ? (followWordLoc ? wordMap?.byWordId.get(followWordLoc)?.page : undefined) ??
-        pageOfAyah(index, followWord.surah, followWord.ayah)
+      pageOfAyah(index, followWord.surah, followWord.ayah)
       : null;
   const lastRenderedWordIdsOnPage = useMemo(() => {
     if (wordPage === null || !mushafLayout) return null;
@@ -1220,13 +1240,13 @@ export default function App() {
     wordPage === null ? undefined : index?.pageAyahs.get(wordPage)?.at(-1);
   const finishedPage = Boolean(
     followWord &&
-      followWordLoc &&
-      (lastRenderedWordIdsOnPage
-        ? lastRenderedWordIdsOnPage.includes(followWordLoc)
-        : finalAyahOnPage &&
-          followWord.surah === finalAyahOnPage.surah.number &&
-          followWord.ayah === finalAyahOnPage.ayah.number &&
-          followWord.word >= finalAyahOnPage.ayah.words.length),
+    followWordLoc &&
+    (lastRenderedWordIdsOnPage
+      ? lastRenderedWordIdsOnPage.includes(followWordLoc)
+      : finalAyahOnPage &&
+      followWord.surah === finalAyahOnPage.surah.number &&
+      followWord.ayah === finalAyahOnPage.ayah.number &&
+      followWord.word >= finalAyahOnPage.ayah.words.length),
   );
   const followPage =
     wordPage === null
@@ -1290,8 +1310,8 @@ export default function App() {
         activeWordEl?.closest<HTMLElement>(".mushaf-line") ??
         (mapped
           ? document.querySelector<HTMLElement>(
-              `.mushaf-lines-grid[data-page="${page}"] .mushaf-line[data-line="${mapped.lineNumber}"]`,
-            )
+            `.mushaf-lines-grid[data-page="${page}"] .mushaf-line[data-line="${mapped.lineNumber}"]`,
+          )
           : null);
       if (!lineEl) return;
 
@@ -1928,6 +1948,21 @@ export default function App() {
   const detectedSurah = session.observedWord
     ? index?.surahByNumber.get(session.observedWord.surah)
     : null;
+  const pendingSwitchSurah = session.pendingSurahSwitch
+    ? index?.surahByNumber.get(session.pendingSurahSwitch.surah) ?? null
+    : null;
+
+  const handleConfirmSurahSwitch = useCallback(() => {
+    const pending = session.pendingSurahSwitch;
+    if (!pending) return;
+    const loc = wordLocation(pending.word);
+    const targetPage =
+      wordMap?.byWordId.get(loc)?.page ??
+      pageOfAyah(index, pending.word.surah, pending.word.ayah);
+    session.confirmSurahSwitch();
+    setAutoFollow(true);
+    if (targetPage) setPage(targetPage);
+  }, [index, session, wordMap]);
   const activeSkipRecoveryChoice =
     skipWarning && skipRecoveryChoice?.id === skipWarning.id
       ? skipRecoveryChoice.action
@@ -2107,9 +2142,9 @@ export default function App() {
 
   const toggleFullscreen = useCallback(() => {
     if (!document.fullscreenElement) {
-      void document.documentElement.requestFullscreen?.().catch(() => {});
+      void document.documentElement.requestFullscreen?.().catch(() => { });
     } else {
-      void document.exitFullscreen?.().catch(() => {});
+      void document.exitFullscreen?.().catch(() => { });
     }
   }, []);
 
@@ -2226,16 +2261,16 @@ export default function App() {
       const next = exists
         ? previous.filter((bm) => bm.id !== id)
         : [
-            {
-              id,
-              page,
-              surah: currentPageSurah?.number ?? 1,
-              ayah: null,
-              surahName: currentPageSurah?.name ?? `صفحة ${formatArabicDigits(page)}`,
-              createdAt: new Date().toISOString(),
-            },
-            ...previous,
-          ];
+          {
+            id,
+            page,
+            surah: currentPageSurah?.number ?? 1,
+            ayah: null,
+            surahName: currentPageSurah?.name ?? `صفحة ${formatArabicDigits(page)}`,
+            createdAt: new Date().toISOString(),
+          },
+          ...previous,
+        ];
       writeBookmarks(next);
       setBookmarkToast(
         exists
@@ -2257,16 +2292,16 @@ export default function App() {
         const next = exists
           ? previous.filter((bm) => bm.id !== id)
           : [
-              {
-                id,
-                page: targetPage,
-                surah: targetSurah,
-                ayah: targetAyah,
-                surahName: sObj?.name ?? `سورة ${formatArabicDigits(targetSurah)}`,
-                createdAt: new Date().toISOString(),
-              },
-              ...previous,
-            ];
+            {
+              id,
+              page: targetPage,
+              surah: targetSurah,
+              ayah: targetAyah,
+              surahName: sObj?.name ?? `سورة ${formatArabicDigits(targetSurah)}`,
+              createdAt: new Date().toISOString(),
+            },
+            ...previous,
+          ];
         writeBookmarks(next);
         setBookmarkToast(
           exists
@@ -2365,9 +2400,9 @@ export default function App() {
   const activePopoverMistake = skipWarning ?? selectedMistake;
   const visiblePopoverMistake =
     activePopoverMistake &&
-    ((hideSkipCards && isPassageSkip(activePopoverMistake.errorClass)) ||
-      (hideWrongWordCards && activePopoverMistake.errorClass === "wrong_word") ||
-      (hideAddedWordCards && activePopoverMistake.errorClass === "added_word"))
+      ((hideSkipCards && isPassageSkip(activePopoverMistake.errorClass)) ||
+        (hideWrongWordCards && activePopoverMistake.errorClass === "wrong_word") ||
+        (hideAddedWordCards && activePopoverMistake.errorClass === "added_word"))
       ? null
       : activePopoverMistake;
   const activePopoverLoc = visiblePopoverMistake
@@ -2792,7 +2827,46 @@ export default function App() {
         </div>
       ) : null}
 
-      {bookmarkToast ? (
+      {session.pendingSurahSwitch && session.phase !== "idle" ? (
+        <div
+          className="surah-switch-banner"
+          role="dialog"
+          aria-live="polite"
+          aria-label="تأكيد تبديل السورة"
+        >
+          <div className="surah-switch-copy">
+            <BookOpenIcon size={16} />
+            <span>
+              هل تريد التبديل إلى{" "}
+              <strong>
+                {pendingSwitchSurah?.name ??
+                  `سورة ${formatArabicDigits(session.pendingSurahSwitch.surah)}`}
+              </strong>
+              {" · "}
+              <small>
+                الآية {formatArabicDigits(session.pendingSurahSwitch.word.ayah)}
+              </small>
+              ؟
+            </span>
+          </div>
+          <div className="surah-switch-actions">
+            <button
+              type="button"
+              className="btn-emerald-xs"
+              onClick={handleConfirmSurahSwitch}
+            >
+              تبديل
+            </button>
+            <button
+              type="button"
+              className="btn-neutral-xs"
+              onClick={session.dismissSurahSwitch}
+            >
+              البقاء
+            </button>
+          </div>
+        </div>
+      ) : bookmarkToast ? (
         <div className="bookmark-toast" role="status" aria-live="polite">
           <BookmarkFilledIcon size={14} />
           <span>{bookmarkToast}</span>
@@ -3281,6 +3355,8 @@ export default function App() {
                     onHideStageFooterChange={setHideStageFooter}
                     scrollTracking={scrollTracking}
                     onScrollTrackingChange={setScrollTracking}
+                    promptOnReadingSurahSwitch={promptOnReadingSurahSwitch}
+                    onPromptOnReadingSurahSwitchChange={setPromptOnReadingSurahSwitch}
                     error={sessionErrorMessage}
                     elapsedMs={session.elapsedMs}
                     recitedCount={session.recitedCount}
@@ -3297,6 +3373,7 @@ export default function App() {
                     onPreload={handleModelPreload}
                   />
                   <AppearancePanel
+                    isDesktop={IS_ELECTRON_DESKTOP}
                     theme={theme}
                     onThemeChange={(nextTheme, originEl) => {
                       if (nextTheme === theme) return;
@@ -3356,6 +3433,7 @@ export default function App() {
       <FirstRunDialog
         open={firstRunOpen}
         online={isOnline}
+        isDesktop={IS_ELECTRON_DESKTOP}
         tier={tier}
         onTierChange={setTier}
         modelCacheChecked={session.modelCacheChecked}
@@ -3435,8 +3513,8 @@ export default function App() {
                 : session.loadProgress.stage === "reference"
                   ? "تحميل مرجع القرآن"
                   : "تهيئة المحرك"}${loadingProgressPercent === null
-                ? ""
-                : ` · ${formatArabicDigits(loadingProgressPercent)}٪`
+                    ? ""
+                    : ` · ${formatArabicDigits(loadingProgressPercent)}٪`
               }`
               : "يرجى الانتظار قليلًا"}
           </span>

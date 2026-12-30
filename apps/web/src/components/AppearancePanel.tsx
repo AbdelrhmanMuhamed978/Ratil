@@ -55,6 +55,7 @@ export const READING_COLOR_PRESETS: ReadingColorPreset[] = [
 export const DEFAULT_READING_COLOR = READING_COLOR_PRESETS[0].hex;
 
 interface AppearancePanelProps {
+  isDesktop?: boolean;
   theme: "light" | "dark";
   onThemeChange: (theme: "light" | "dark", originEl?: HTMLElement | null) => void;
   lightTheme: LightThemeEdition;
@@ -73,6 +74,7 @@ interface AppearancePanelProps {
 }
 
 export function AppearancePanel({
+  isDesktop = false,
   theme,
   onThemeChange,
   lightTheme,
@@ -244,49 +246,53 @@ export function AppearancePanel({
         </label>
       </div>
 
-      {/* Mushaf QCF V2 Font Pack Controls */}
+      {/* Mushaf QCF V2 Font Pack Controls (hidden in Electron where fonts live directly on disk) */}
       <div className="appearance-group appearance-fonts-box">
-        <div className="appearance-label-row">
-          <span className="appearance-label">حزمة خطوط مصحف المدينة</span>
-          <span className={`fonts-status-pill ${fontsComplete ? "is-complete" : ""}`}>
-            {fontsComplete ? (
-              <>
-                <CheckIcon size={12} /> محفوظة بالكامل
-              </>
-            ) : (
-              `${formatArabicDigits(completedCount)} / ${formatArabicDigits(TOTAL_QCF_PAGES)}`
-            )}
-          </span>
-        </div>
-
-        <label className="range-toggle">
-          <input
-            type="checkbox"
-            checked={downloadFontsOnStart}
-            onChange={(event) => onDownloadFontsOnStartChange(event.target.checked)}
-          />
-          <span>تحميل حزمة الخطوط تلقائيًا عند بدء التشغيل</span>
-        </label>
-
-        {fontPackDownloading ? (
-          <div className="load-progress" style={{ marginBottom: 0 }}>
-            <div className="load-progress-head">
-              <span>جارٍ حفظ خطوط الصفحات...</span>
-              <span>{formatArabicDigits(percent)}٪</span>
+        {!isDesktop ? (
+          <>
+            <div className="appearance-label-row">
+              <span className="appearance-label">حزمة خطوط مصحف المدينة</span>
+              <span className={`fonts-status-pill ${fontsComplete ? "is-complete" : ""}`}>
+                {fontsComplete ? (
+                  <>
+                    <CheckIcon size={12} /> محفوظة بالكامل
+                  </>
+                ) : (
+                  `${formatArabicDigits(completedCount)} / ${formatArabicDigits(TOTAL_QCF_PAGES)}`
+                )}
+              </span>
             </div>
-            <div className="progress-track">
-              <div className="progress-fill" style={{ width: `${Math.max(3, percent)}%` }} />
-            </div>
-          </div>
-        ) : !fontsComplete ? (
-          <button
-            type="button"
-            className="btn-neutral-sm"
-            onClick={onDownloadFontPack}
-          >
-            <DownloadIcon size={14} />
-            <span>حفظ جميع الخطوط في الذاكرة السريعة (٦٠٤ صفحات)</span>
-          </button>
+
+            <label className="range-toggle">
+              <input
+                type="checkbox"
+                checked={downloadFontsOnStart}
+                onChange={(event) => onDownloadFontsOnStartChange(event.target.checked)}
+              />
+              <span>تحميل حزمة الخطوط تلقائيًا عند بدء التشغيل</span>
+            </label>
+
+            {fontPackDownloading ? (
+              <div className="load-progress" style={{ marginBottom: 0 }}>
+                <div className="load-progress-head">
+                  <span>جارٍ حفظ خطوط الصفحات...</span>
+                  <span>{formatArabicDigits(percent)}٪</span>
+                </div>
+                <div className="progress-track">
+                  <div className="progress-fill" style={{ width: `${Math.max(3, percent)}%` }} />
+                </div>
+              </div>
+            ) : !fontsComplete ? (
+              <button
+                type="button"
+                className="btn-neutral-sm"
+                onClick={onDownloadFontPack}
+              >
+                <DownloadIcon size={14} />
+                <span>حفظ جميع الخطوط في الذاكرة السريعة (٦٠٤ صفحات)</span>
+              </button>
+            ) : null}
+          </>
         ) : null}
 
         <button
