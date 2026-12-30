@@ -15,8 +15,8 @@ export default defineConfig(({ mode }) => {
         disable: isElectron,
         registerType: "autoUpdate",
         manifest: {
-          name: "فرقان",
-          short_name: "فرقان",
+          name: "رَتِّيل",
+          short_name: "رَتِّيل",
           lang: "ar",
           dir: "rtl",
           theme_color: "#0F3D3E",

@@ -3,10 +3,10 @@ const fs = require("node:fs");
 const path = require("node:path");
 
 const APP_SCHEME = "app";
-const APP_HOST = "furqan";
-const DEV_URL = process.env.FURQAN_DEV_URL || "";
+const APP_HOST = "ratil";
+const DEV_URL = process.env.RATIL_DEV_URL || "";
 
-// Register `app://furqan` as a secure standard origin BEFORE app ready so
+// Register `app://ratil` as a secure standard origin BEFORE app ready so
 // AudioWorklet, getUserMedia, Cache API, localStorage, WebGL2, and WASM work
 // identically to HTTPS with 100% offline local disk serving.
 protocol.registerSchemesAsPrivileged([
@@ -129,7 +129,7 @@ function createWindow() {
     height: 860,
     minWidth: 420,
     minHeight: 620,
-    title: "فرقان",
+    title: "رَتِّيل",
     icon: getWindowIconPath(),
     backgroundColor: "#f5f1e8",
     autoHideMenuBar: true,
@@ -177,7 +177,7 @@ function createWindow() {
   });
 }
 
-// Single-instance lock so launching Furqan again focuses the running window
+// Single-instance lock so launching Ratil again focuses the running window
 const gotLock = app.requestSingleInstanceLock();
 if (!gotLock) {
   app.quit();

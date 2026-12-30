@@ -83,7 +83,7 @@ export function FirstRunDialog({
     onComplete();
   }
 
-  let primaryLabel = "ابدأ استخدام فرقان";
+  let primaryLabel = "ابدأ استخدام رَتِّيل";
   if (preloading) {
     primaryLabel = "جارٍ تجهيز النموذج...";
   } else if (fontPackDownloading) {
@@ -118,13 +118,13 @@ export function FirstRunDialog({
           <div className="setup-brand-emblem">
             <img
               src={`${import.meta.env.BASE_URL}icons/icon-192.png`}
-              alt="شعار فرقان"
+              alt="شعار رَتِّيل"
               width={56}
               height={56}
             />
           </div>
           <div className="setup-brand-text">
-            <span className="setup-brand-name">فرقان</span>
+            <span className="setup-brand-name">رَتِّيل</span>
             <span className="setup-brand-ayah">﴿وَرَتِّلِ الْقُرْآنَ تَرْتِيلًا﴾</span>
           </div>
 
@@ -386,7 +386,7 @@ export function FirstRunDialog({
                   onClick={handleClose}
                 >
                   <CheckIcon size={17} />
-                  <span>ابدأ استخدام فرقان</span>
+                  <span>ابدأ استخدام رَتِّيل</span>
                 </button>
               ) : (
                 <button

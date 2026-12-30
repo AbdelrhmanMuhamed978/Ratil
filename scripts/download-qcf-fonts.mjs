@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 /**
  * Downloads all 604 KFGQPC QCF V2 per-page WOFF2 fonts locally into
- * `apps/web/public/fonts/qcf-v2/p{1..604}.woff2` so Furqan works 100% offline
+ * `apps/web/public/fonts/qcf-v2/p{1..604}.woff2` so Ratil works 100% offline
  * from the very first launch without any external CDN dependency.
  */
 

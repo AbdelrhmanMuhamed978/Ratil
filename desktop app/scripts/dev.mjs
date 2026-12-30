@@ -37,7 +37,7 @@ function waitForServer(url, timeoutMs = 30_000) {
 const isWin = process.platform === "win32";
 const pnpmCmd = isWin ? "pnpm.cmd" : "pnpm";
 
-console.log("[furqan:desktop] Starting Vite dev server...");
+console.log("[ratil:desktop] Starting Vite dev server...");
 const viteProc = spawn(pnpmCmd, ["--filter", "@ratil/web", "dev"], {
   cwd: rootDir,
   stdio: "inherit",
@@ -52,7 +52,7 @@ viteProc.on("exit", (code) => {
 
 try {
   await waitForServer(devUrl);
-  console.log("[furqan:desktop] Vite ready — launching Electron...");
+  console.log("[ratil:desktop] Vite ready — launching Electron...");
 } catch (err) {
   console.error(err);
   viteProc.kill();
@@ -69,7 +69,7 @@ const electronProc = spawn(electronExe, ["."], {
   shell: false,
   env: {
     ...process.env,
-    FURQAN_DEV_URL: devUrl,
+    RATIL_DEV_URL: devUrl,
   },
 });
 

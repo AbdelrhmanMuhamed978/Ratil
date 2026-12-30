@@ -1,6 +1,6 @@
-appId: app.furqan.desktop
-productName: Furqan
-copyright: Copyright © 2026 Furqan
+appId: app.ratil.desktop
+productName: Ratil
+copyright: Copyright © 2026 Ratil
 directories:
   buildResources: build
   output: release
@@ -26,15 +26,15 @@ nsis:
   allowToChangeInstallationDirectory: true
   createDesktopShortcut: true
   createStartMenuShortcut: true
-  shortcutName: Furqan
-  uninstallDisplayName: Furqan
+  shortcutName: رَتِّيل
+  uninstallDisplayName: رَتِّيل
 portable:
-  artifactName: Furqan-Portable-${version}.exe
+  artifactName: Ratil-Portable-${version}.exe
 mac:
   icon: ../apps/web/public/icons/icon-512.png
   category: public.app-category.education
   extendInfo:
-    NSMicrophoneUsageDescription: "يحتاج فرقان إلى الوصول للميكروفون لمتابعة التلاوة والتسميع."
+    NSMicrophoneUsageDescription: "يحتاج رَتِّيل إلى الوصول للميكروفون لمتابعة التلاوة والتسميع."
 linux:
   icon: ../apps/web/public/icons/icon-512.png
   category: Education

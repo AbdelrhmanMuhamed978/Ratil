@@ -2602,11 +2602,11 @@ export default function App() {
                 density={2.5}
                 scale={0.68}
                 lightMode={false}
-                ariaLabel="شعار فرقان"
+                ariaLabel="شعار رَتِّيل"
               />
             </div>
             <div className="brand-copy">
-              <span className="brand-title">فرقان</span>
+              <span className="brand-title">رَتِّيل</span>
             </div>
           </div>
 
