@@ -1,12 +1,22 @@
 import { useEffect, useRef, useState } from "react";
 import type { LoadProgress } from "@tilawa/core/web";
 import type { TierName } from "../hooks/useTilawaSession";
+import type { FontPackProgress } from "../lib/qcfFontLoader";
+import { TOTAL_QCF_PAGES } from "../lib/qcfFontLoader";
 import { formatArabicDigits } from "../lib/quran";
-import { LoaderIcon } from "./Icons";
+import {
+  BookOpenIcon,
+  CheckIcon,
+  DownloadIcon,
+  LoaderIcon,
+  MicIcon,
+  SparkIcon,
+} from "./Icons";
 
 interface FirstRunDialogProps {
   open: boolean;
   online: boolean;
+  isDesktop?: boolean;
   tier: TierName;
   onTierChange: (tier: TierName) => void;
   modelCacheChecked: boolean;
@@ -14,31 +24,19 @@ interface FirstRunDialogProps {
   preloading: boolean;
   loadProgress: LoadProgress | null;
   error: string | null;
-  onPreload: () => void;
+  downloadFontsOnStart: boolean;
+  onDownloadFontsOnStartChange: (enabled: boolean) => void;
+  cachedFontCount: number;
+  fontPackDownloading: boolean;
+  fontPackProgress: FontPackProgress | null;
+  onStartSetup: () => void;
   onComplete: () => void;
 }
-
-const INTRO_STEPS = [
-  {
-    title: "اختر طريقة التلاوة",
-    description:
-      "ابدأ بمراجعة محفوظك، أو التسميع من الذاكرة، أو اتبع خطوات الحفظ الجديد مقطعًا بعد مقطع.",
-  },
-  {
-    title: "حدّد موضعك وابدأ",
-    description:
-      "اختر السورة والآيات، ثم اسمح باستخدام الميكروفون. قرّب الهاتف منك واقرأ بوضوح؛ سيُظهر المصحف موضع التلاوة والتنبيهات.",
-  },
-  {
-    title: "تابع تقدمك بأمان",
-    description:
-      "يعمل تحليل الصوت على جهازك، ويُحفظ سجل الجلسات محليًا. حمّل النموذج مرة واحدة وأنت متصل لتستخدمه لاحقًا دون إنترنت.",
-  },
-];
 
 export function FirstRunDialog({
   open,
   online,
+  isDesktop = false,
   tier,
   onTierChange,
   modelCacheChecked,
@@ -46,201 +44,383 @@ export function FirstRunDialog({
   preloading,
   loadProgress,
   error,
-  onPreload,
+  downloadFontsOnStart,
+  onDownloadFontsOnStartChange,
+  cachedFontCount,
+  fontPackDownloading,
+  fontPackProgress,
+  onStartSetup,
   onComplete,
 }: FirstRunDialogProps) {
   const dialogRef = useRef<HTMLDialogElement>(null);
-  const [step, setStep] = useState(0);
-  const [screen, setScreen] = useState<"guide" | "checking-model" | "offline-model">("guide");
-  const progressPercent = loadProgress
+  const [step, setStep] = useState<"welcome" | "setup">("welcome");
+
+  const fontsComplete = isDesktop || cachedFontCount >= TOTAL_QCF_PAGES;
+  const needsModel = !modelCached;
+  const needsFonts = !isDesktop && downloadFontsOnStart && !fontsComplete;
+  const busy = preloading || fontPackDownloading;
+
+  const modelPercent = loadProgress
     ? Math.max(0, Math.min(100, Math.round(loadProgress.fraction * 100)))
     : null;
+  const fontPercent = fontPackProgress
+    ? Math.max(0, Math.min(100, Math.round(fontPackProgress.fraction * 100)))
+    : Math.round((cachedFontCount / TOTAL_QCF_PAGES) * 100);
 
   useEffect(() => {
     const dialog = dialogRef.current;
     if (!dialog) return;
-    if (open && !dialog.open) dialog.showModal();
-    if (!open && dialog.open) dialog.close();
+    if (open && !dialog.open) {
+      dialog.showModal();
+    }
+    if (!open && dialog.open) {
+      dialog.close();
+    }
   }, [open]);
 
-  useEffect(() => {
-    if (screen !== "checking-model" || !modelCacheChecked) return;
-    if (modelCached) {
-      setScreen("guide");
-      onComplete();
-    } else {
-      setScreen("offline-model");
-    }
-  }, [modelCacheChecked, modelCached, onComplete, screen]);
-
-  function finishGuide() {
-    if (!modelCacheChecked) {
-      setScreen("checking-model");
-    } else if (modelCached) {
-      onComplete();
-    } else {
-      setScreen("offline-model");
-    }
-  }
-
-  function deferOfflineSetup() {
-    setScreen("guide");
+  function handleClose() {
+    setStep("welcome");
     onComplete();
   }
 
-  const currentStep = INTRO_STEPS[step];
+  let primaryLabel = "ابدأ استخدام رَتِّيل";
+  if (preloading) {
+    primaryLabel = "جارٍ تجهيز النموذج...";
+  } else if (fontPackDownloading) {
+    primaryLabel = "جارٍ تجهيز حزمة الخطوط...";
+  } else if (needsModel && needsFonts) {
+    primaryLabel = "تجهيز النموذج وحزمة الخطوط";
+  } else if (needsModel) {
+    primaryLabel = "تجهيز النموذج والبدء";
+  } else if (needsFonts) {
+    primaryLabel = "تجهيز حزمة الخطوط والبدء";
+  }
+
+  const allReady = !needsModel && !needsFonts;
+
   return (
     <dialog
       ref={dialogRef}
       className="session-summary-dialog first-run-dialog"
       aria-labelledby="first-run-title"
       aria-describedby="first-run-description"
-      onCancel={(event) => event.preventDefault()}
+      onCancel={(event) => {
+        if (preloading) {
+          event.preventDefault();
+        } else {
+          handleClose();
+        }
+      }}
     >
-      {screen === "guide" && currentStep ? (
-        <div className="summary-content first-run-content" dir="rtl">
-          <span className="summary-kicker">دليلك السريع · {formatArabicDigits(step + 1)} من {formatArabicDigits(INTRO_STEPS.length)}</span>
-          <div className="first-run-step-indicators" aria-hidden="true">
-            {INTRO_STEPS.map((item, index) => (
-              <span className={index === step ? "is-active" : ""} key={item.title} />
-            ))}
+      <div className="setup-modal" dir="rtl">
+        {/* Branded Islamic Header */}
+        <header className="setup-modal-header">
+          <div className="setup-brand-emblem">
+            <img
+              src={`${import.meta.env.BASE_URL}icons/icon-192.png`}
+              alt="شعار رَتِّيل"
+              width={56}
+              height={56}
+            />
           </div>
-          <h2 id="first-run-title">{step === 0 ? "مرحبًا بك في رَتِيل" : currentStep.title}</h2>
-          <p id="first-run-description" className="guided-completion-description">
-            {currentStep.description}
-          </p>
-          <div className="first-run-showcase" aria-label="لقطات من التطبيق">
-            <figure className="first-run-preview">
-              <img
-                src={`${import.meta.env.BASE_URL}onboarding/session-setup.jpeg`}
-                alt="شاشة إعداد جلسة التسميع واختيار السورة"
-              />
-              <figcaption>إعداد الجلسة</figcaption>
-            </figure>
-            <figure className="first-run-preview">
-              <img
-                src={`${import.meta.env.BASE_URL}onboarding/mushaf-recitations.jpeg`}
-                alt="متابعة التسميع والكلمات المخفية داخل المصحف"
-              />
-              <figcaption>التسميع داخل المصحف</figcaption>
-            </figure>
+          <div className="setup-brand-text">
+            <span className="setup-brand-name">رَتِّيل</span>
+            <span className="setup-brand-ayah">﴿وَرَتِّلِ الْقُرْآنَ تَرْتِيلًا﴾</span>
           </div>
-          <div className="summary-actions first-run-actions">
-            {step > 0 ? (
-              <button
-                type="button"
-                className="guided-completion-secondary"
-                onClick={() => setStep((current) => current - 1)}
-              >
-                السابق
-              </button>
-            ) : null}
+
+          <div className="setup-stepper" aria-label="خطوات الإعداد">
             <button
               type="button"
-              className="summary-primary"
-              onClick={() =>
-                step < INTRO_STEPS.length - 1 ? setStep((current) => current + 1) : finishGuide()
-              }
+              className={`setup-step-pill ${step === "welcome" ? "is-active" : "is-done"}`}
+              onClick={() => !busy && setStep("welcome")}
+              disabled={busy}
             >
-              {step < INTRO_STEPS.length - 1 ? "التالي" : "متابعة الإعداد"}
+              <span>١</span>
+              <span>نظرة سريعة</span>
             </button>
-            {step < INTRO_STEPS.length - 1 ? (
-              <button
-                type="button"
-                className="first-run-skip"
-                onClick={finishGuide}
-              >
-                تخطي الشرح
-              </button>
-            ) : null}
-          </div>
-        </div>
-      ) : screen === "checking-model" ? (
-        <div className="loading-dialog-content" dir="rtl" role="status" aria-live="polite">
-          <LoaderIcon className="loading-dialog-spinner" size={34} />
-          <h2 id="first-run-title">نتحقق من النموذج المحفوظ</h2>
-          <p id="first-run-description">لحظة من فضلك، نراجع جاهزية الاستخدام دون إنترنت.</p>
-        </div>
-      ) : (
-        <div className="summary-content first-run-content" dir="rtl">
-          <span className="summary-kicker">إعداد الاستخدام دون إنترنت</span>
-          <h2 id="first-run-title">
-            {modelCached ? "النموذج جاهز على جهازك" : "نزّل نموذج التلاوة الآن"}
-          </h2>
-          <p id="first-run-description" className="guided-completion-description">
-            {modelCached
-              ? "أصبح النموذج المحدد محفوظًا. سيظل الاتصال مطلوبًا لتنزيل النموذج الأول مرة واحدة فقط."
-              : "اتصل بالإنترنت الآن لتنزيل النموذج المحدد وحفظه على هذا الجهاز. بعد اكتمال التنزيل يمكنك استخدامه دون اتصال."}
-          </p>
-          <label className="field first-run-model-field">
-            <span>النموذج الذي سيُحفظ</span>
-            <select
-              value={tier}
-              onChange={(event) => onTierChange(event.target.value as TierName)}
-              disabled={preloading}
+            <span className="setup-step-line" aria-hidden="true" />
+            <button
+              type="button"
+              className={`setup-step-pill ${step === "setup" ? "is-active" : ""}`}
+              onClick={() => !busy && setStep("setup")}
+              disabled={busy}
             >
-              <option value="lite">خفيف — أنسب للجوال (نحو ٢٥ م.ب)</option>
-              <option value="full">كامل — للأجهزة القوية (نحو ٦٥ م.ب)</option>
-            </select>
-          </label>
-          {error ? <p className="first-run-error" role="alert">{error}</p> : null}
-          {!online && !modelCached ? (
-            <p className="offline-setup-note" role="status">
-              اتصل بالإنترنت لتنزيل النموذج مرة واحدة، ثم استخدم التطبيق دون اتصال.
+              <span>٢</span>
+              <span>النموذج والخطوط</span>
+            </button>
+          </div>
+        </header>
+
+        {step === "welcome" ? (
+          <div className="setup-modal-body">
+            <h2 id="first-run-title" className="setup-title">
+              مصحفك الرقمي للمراجعة والتسميع
+            </h2>
+            <p id="first-run-description" className="setup-subtitle">
+              قراءة مطابقة لمصحف المدينة المطبوع مع متابعة فورية للتلاوة وكشف أخطاء الحفظ بالكامل على جهازك.
             </p>
-          ) : null}
-          {preloading ? (
-            <div className="first-run-download-progress">
-              <span>
-                {loadProgress?.stage === "model"
-                  ? "جارٍ تنزيل النموذج"
-                  : loadProgress?.stage === "reference"
-                    ? "جارٍ تجهيز مرجع القرآن"
-                    : "جارٍ تهيئة المحرك"}
-              </span>
-              <div
-                className="loading-dialog-progress"
-                role="progressbar"
-                aria-label="تقدم تنزيل النموذج"
-                aria-valuemin={0}
-                aria-valuemax={100}
-                aria-valuenow={progressPercent ?? undefined}
-              >
-                <span
-                  className={progressPercent === null ? "is-indeterminate" : ""}
-                  style={progressPercent === null ? undefined : { width: `${Math.max(3, progressPercent)}%` }}
-                />
-              </div>
-              <span>{progressPercent === null ? "قد يستغرق التنزيل بضع دقائق" : `${formatArabicDigits(progressPercent)}٪`}</span>
-            </div>
-          ) : null}
-          <div className="summary-actions first-run-actions">
-            {modelCached ? (
-              <button type="button" className="summary-primary" onClick={deferOfflineSetup}>
-                ابدأ استخدام التطبيق
-              </button>
-            ) : (
+
+            <ul className="setup-feature-list" role="list">
+              <li className="setup-feature-item">
+                <span className="setup-feature-icon" aria-hidden="true">
+                  <BookOpenIcon size={19} />
+                </span>
+                <div>
+                  <strong>مصحف المدينة (١٥ سطرًا · ٦٠٤ صفحات)</strong>
+                  <p>تخطيط ورسم عثماني مطابق للمصحف المطبوع مع فهرسة السور والأجزاء والعلامات.</p>
+                </div>
+              </li>
+              <li className="setup-feature-item">
+                <span className="setup-feature-icon" aria-hidden="true">
+                  <MicIcon size={19} />
+                </span>
+                <div>
+                  <strong>متابعة وتسميع لحظي بالصوت</strong>
+                  <p>تلوين الكلمات أثناء القراءة، إخفاء الآيات بضغطة عين للتسميع، وتنبيه واضح للأخطاء.</p>
+                </div>
+              </li>
+              <li className="setup-feature-item">
+                <span className="setup-feature-icon" aria-hidden="true">
+                  <SparkIcon size={19} />
+                </span>
+                <div>
+                  <strong>خصوصية تامة وعمل دون إنترنت</strong>
+                  <p>تتم معالجة الصوت محليًا على جهازك دون رفع أي تسجيلات وبعد التجهيز يعمل بلا اتصال.</p>
+                </div>
+              </li>
+            </ul>
+
+            <div className="setup-modal-actions">
               <button
                 type="button"
-                className="summary-primary"
-                onClick={onPreload}
-                disabled={preloading || !modelCacheChecked || !online}
+                className="setup-primary-btn"
+                onClick={() => setStep("setup")}
               >
-                {preloading
-                  ? "جارٍ التنزيل..."
-                  : online
-                    ? "تنزيل النموذج"
-                    : "اتصل بالإنترنت أولًا"}
+                متابعة الإعداد
               </button>
-            )}
-            {!preloading ? (
-              <button type="button" className="first-run-skip" onClick={deferOfflineSetup}>
-                سأفعل ذلك لاحقًا
+              <button
+                type="button"
+                className="setup-ghost-btn"
+                onClick={handleClose}
+              >
+                تخطي الآن
               </button>
-            ) : null}
+            </div>
           </div>
-        </div>
-      )}
+        ) : (
+          <div className="setup-modal-body">
+            <h2 id="first-run-title" className="setup-title">
+              اختر نموذج التلاوة وحزمة الخطوط
+            </h2>
+            <p id="first-run-description" className="setup-subtitle">
+              يُحفظ النموذج والخطوط على جهازك لمرة واحدة فقط لتعمل بسلاسة ودون إنترنت لاحقًا.
+            </p>
+
+            {/* Model Selection Radio Buttons */}
+            <div className="setup-section">
+              <span className="setup-section-label">نموذج التعرّف على التلاوة</span>
+              <div
+                className="setup-radio-group"
+                role="radiogroup"
+                aria-label="اختيار نموذج التلاوة"
+              >
+                <label
+                  className={`setup-radio-card ${tier === "lite" ? "is-selected" : ""}`}
+                >
+                  <input
+                    type="radio"
+                    name="ratil-model-tier"
+                    value="lite"
+                    checked={tier === "lite"}
+                    onChange={() => onTierChange("lite")}
+                    disabled={busy}
+                  />
+                  <span className="setup-radio-dot" aria-hidden="true" />
+                  <div className="setup-radio-copy">
+                    <div className="setup-radio-head">
+                      <strong>النموذج الخفيف (Lite)</strong>
+                      <span className="setup-tag is-recommended">مُوصى به · ~٢٥ م.ب</span>
+                    </div>
+                    <p>أسرع تحميلًا واستجابة، ومثالي للجوال والأجهزة اليومية.</p>
+                  </div>
+                </label>
+
+                <label
+                  className={`setup-radio-card ${tier === "full" ? "is-selected" : ""}`}
+                >
+                  <input
+                    type="radio"
+                    name="ratil-model-tier"
+                    value="full"
+                    checked={tier === "full"}
+                    onChange={() => onTierChange("full")}
+                    disabled={busy}
+                  />
+                  <span className="setup-radio-dot" aria-hidden="true" />
+                  <div className="setup-radio-copy">
+                    <div className="setup-radio-head">
+                      <strong>النموذج الكامل (Full)</strong>
+                      <span className="setup-tag">دقة أعلى · ~٦٥ م.ب</span>
+                    </div>
+                    <p>أعلى دقة في تمييز التلاوة، وأنسب لأجهزة الحاسوب القوية.</p>
+                  </div>
+                </label>
+              </div>
+
+              {modelCacheChecked && modelCached ? (
+                <div className="setup-cached-note">
+                  <CheckIcon size={14} />
+                  <span>النموذج المختار محفوظ مسبقًا وجاهز على جهازك.</span>
+                </div>
+              ) : null}
+            </div>
+
+            {/* Font Pack Download Checkbox directly underneath (web mode only) */}
+            {!isDesktop ? (
+              <div className="setup-section">
+                <label
+                  className={`setup-checkbox-card ${
+                    downloadFontsOnStart ? "is-checked" : ""
+                  } ${fontsComplete ? "is-complete" : ""}`}
+                >
+                  <input
+                    type="checkbox"
+                    checked={downloadFontsOnStart}
+                    onChange={(event) => onDownloadFontsOnStartChange(event.target.checked)}
+                    disabled={busy}
+                  />
+                  <span className="setup-checkbox-box" aria-hidden="true">
+                    {downloadFontsOnStart ? <CheckIcon size={13} /> : null}
+                  </span>
+                  <div className="setup-checkbox-copy">
+                    <div className="setup-radio-head">
+                      <strong>تحميل حزمة خطوط المصحف كاملة عند التشغيل</strong>
+                      {fontsComplete ? (
+                        <span className="setup-tag is-success">
+                          <CheckIcon size={12} /> محفوظة (٦٠٤/٦٠٤)
+                        </span>
+                      ) : (
+                        <span className="setup-tag">٦٠٤ صفحات · مدمجة محليًا</span>
+                      )}
+                    </div>
+                    <p>
+                      يحفظ خطوط مصحف المدينة في ذاكرة المتصفح لتقليب فوري دون انتظار وبلا إنترنت.
+                      عند عدم تفعيله تُحمَّل كل صفحة تلقائيًا عند فتحها.
+                    </p>
+                  </div>
+                </label>
+              </div>
+            ) : null}
+
+            {error ? (
+              <p className="first-run-error" role="alert">
+                {error}
+              </p>
+            ) : null}
+
+            {!online && (needsModel || needsFonts) ? (
+              <p className="offline-setup-note" role="status">
+                النماذج والخطوط مدمجة محليًا داخل التطبيق وتعمل دون اتصال بالإنترنت.
+              </p>
+            ) : null}
+
+            {/* Live Progress Bars */}
+            {preloading ? (
+              <div className="setup-progress-box" role="status" aria-live="polite">
+                <div className="setup-progress-head">
+                  <span>
+                    {loadProgress?.stage === "model"
+                      ? "جارٍ تنزيل نموذج التلاوة"
+                      : loadProgress?.stage === "reference"
+                        ? "جارٍ تجهيز مرجع القرآن"
+                        : "جارٍ تهيئة المحرك"}
+                  </span>
+                  <strong>
+                    {modelPercent === null ? "..." : `${formatArabicDigits(modelPercent)}٪`}
+                  </strong>
+                </div>
+                <div
+                  className="loading-dialog-progress"
+                  role="progressbar"
+                  aria-valuemin={0}
+                  aria-valuemax={100}
+                  aria-valuenow={modelPercent ?? undefined}
+                >
+                  <span
+                    className={modelPercent === null ? "is-indeterminate" : ""}
+                    style={
+                      modelPercent === null
+                        ? undefined
+                        : { width: `${Math.max(3, modelPercent)}%` }
+                    }
+                  />
+                </div>
+              </div>
+            ) : null}
+
+            {fontPackDownloading ? (
+              <div className="setup-progress-box" role="status" aria-live="polite">
+                <div className="setup-progress-head">
+                  <span>
+                    جارٍ تحميل حزمة خطوط المصحف ({formatArabicDigits(fontPackProgress?.completed ?? cachedFontCount)} / {formatArabicDigits(TOTAL_QCF_PAGES)})
+                  </span>
+                  <strong>{formatArabicDigits(fontPercent)}٪</strong>
+                </div>
+                <div
+                  className="loading-dialog-progress"
+                  role="progressbar"
+                  aria-valuemin={0}
+                  aria-valuemax={100}
+                  aria-valuenow={fontPercent}
+                >
+                  <span style={{ width: `${Math.max(3, fontPercent)}%` }} />
+                </div>
+              </div>
+            ) : null}
+
+            <div className="setup-modal-actions">
+              {allReady ? (
+                <button
+                  type="button"
+                  className="setup-primary-btn"
+                  onClick={handleClose}
+                >
+                  <CheckIcon size={17} />
+                  <span>ابدأ استخدام رَتِّيل</span>
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  className="setup-primary-btn"
+                  onClick={onStartSetup}
+                  disabled={busy || !modelCacheChecked}
+                >
+                  {busy ? <LoaderIcon size={17} /> : <DownloadIcon size={17} />}
+                  <span>{primaryLabel}</span>
+                </button>
+              )}
+
+              {fontPackDownloading && !preloading ? (
+                <button
+                  type="button"
+                  className="setup-secondary-btn"
+                  onClick={handleClose}
+                >
+                  المتابعة للمصحف (استكمال الخطوط في الخلفية)
+                </button>
+              ) : !preloading ? (
+                <button
+                  type="button"
+                  className="setup-ghost-btn"
+                  onClick={handleClose}
+                >
+                  سأقوم بذلك لاحقًا
+                </button>
+              ) : null}
+            </div>
+          </div>
+        )}
+      </div>
     </dialog>
   );
 }

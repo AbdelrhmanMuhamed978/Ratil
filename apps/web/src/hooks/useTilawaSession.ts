@@ -28,8 +28,10 @@ import { wordLocation } from "../lib/quran";
 import { isHifzError } from "../lib/format";
 import { isPronunciationClass } from "../lib/tajweed";
 import { loadLocalEngine } from "../lib/tilawaLocal";
+import { startLiveMicBridge, type LiveMicBridge } from "../lib/liveMic";
 
 const SPECIFIC_HINT_WORDS = 3;
+const INACTIVITY_TIMEOUT_MS = 20_000;
 
 export type TierName = "lite" | "full";
 export type SessionPhase =
@@ -47,11 +49,39 @@ export interface Passage {
   toAyah: number;
 }
 
+export interface AutoSurahInfo {
+  passage: Passage;
+  wordLocations: string[];
+  lastAyahWordCount: number;
+}
+
+export type AutoPhase = "discovering" | "locked";
+
+export interface PendingSurahSwitch {
+  surah: number;
+  ayah: number;
+  word: WordRef;
+}
+
+export interface UseTilawaSessionOptions {
+  promptOnReadingSurahSwitch?: boolean;
+}
+
 export interface StartOptions {
-  mode: "memorization" | "tasmi-free" | "tasmi-specific" | "guided-study" | "guided-recall";
+  mode:
+    | "memorization"
+    | "reading-free"
+    | "reading-auto"
+    | "tasmi-free"
+    | "tasmi-specific"
+    | "tasmi-auto"
+    | "guided-study"
+    | "guided-recall";
   passage?: Passage;
   passageWordLocations?: string[];
-  /** Experimental Pronunciation Mode. Ignored for free tasmi. */
+  /** Builds the locked Surah passage (from detected ayah to end of surah) for reading-auto / tasmi-auto */
+  resolveAutoSurah?: (surah: number, fromAyah: number) => AutoSurahInfo | null;
+  /** Experimental Pronunciation Mode. Active whenever locked onto a passage. */
   tajweed?: boolean;
 }
 
@@ -129,7 +159,17 @@ function wordRefAt(locations: string[], index: number): WordRef | null {
   return { surah, ayah, word };
 }
 
-export function useTilawaSession(tier: TierName) {
+function isWordAfter(candidate: WordRef, baseline: WordRef): boolean {
+  if (candidate.surah !== baseline.surah) return candidate.surah > baseline.surah;
+  if (candidate.ayah !== baseline.ayah) return candidate.ayah > baseline.ayah;
+  return candidate.word > baseline.word;
+}
+
+export function useTilawaSession(
+  tier: TierName,
+  options?: UseTilawaSessionOptions,
+) {
+  const promptOnReadingSurahSwitch = options?.promptOnReadingSurahSwitch ?? true;
   const [phase, setPhase] = useState<SessionPhase>("idle");
   const [loadProgress, setLoadProgress] = useState<LoadProgress | null>(null);
   const [modelInfo, setModelInfo] = useState<TilawaModelInfo | null>(null);
@@ -149,10 +189,16 @@ export function useTilawaSession(tier: TierName) {
   const [skipRecoveryFeedback, setSkipRecoveryFeedback] = useState<SkipRecoveryFeedback | null>(null);
   const [recitedAyahs, setRecitedAyahs] = useState<Set<string>>(new Set());
   const [revealedWordLocations, setRevealedWordLocations] = useState<Set<string>>(new Set());
+  const [furthestRecitedWord, setFurthestRecitedWord] = useState<WordRef | null>(null);
   const [hintedWordLocations, setHintedWordLocations] = useState<Set<string>>(new Set());
   const [observedWordLocations, setObservedWordLocations] = useState<Set<string>>(new Set());
   const [hintsUsedCount, setHintsUsedCount] = useState(0);
   const [hasFinishedSession, setHasFinishedSession] = useState(false);
+  const [endedByInactivity, setEndedByInactivity] = useState(false);
+  const [autoPhase, setAutoPhase] = useState<AutoPhase | null>(null);
+  const [autoLockedSurah, setAutoLockedSurah] = useState<number | null>(null);
+  const [pendingSurahSwitch, setPendingSurahSwitch] = useState<PendingSurahSwitch | null>(null);
+  const [recitedSurahs, setRecitedSurahs] = useState<number[]>([]);
   const [elapsedMs, setElapsedMs] = useState(0);
   const [audioLevel, setAudioLevel] = useState(-100);
   const [preloading, setPreloading] = useState(false);
@@ -162,9 +208,42 @@ export function useTilawaSession(tier: TierName) {
   const enginePromiseRef = useRef<Promise<Tilawa> | null>(null);
   const sessionRef = useRef<TilawaSession | null>(null);
   const micRef = useRef<Microphone | null>(null);
+  const liveMicRef = useRef<LiveMicBridge | null>(null);
   const unsubscribeRef = useRef<(() => void) | null>(null);
   const sessionModeRef = useRef<StartOptions["mode"]>("memorization");
   const tajweedEnabledRef = useRef(false);
+  const resolveAutoSurahRef = useRef<StartOptions["resolveAutoSurah"]>(undefined);
+  const autoPhaseRef = useRef<AutoPhase | null>(null);
+  const autoLockedSurahRef = useRef<number | null>(null);
+  const promptOnReadingSurahSwitchRef = useRef<boolean>(promptOnReadingSurahSwitch);
+  promptOnReadingSurahSwitchRef.current = promptOnReadingSurahSwitch;
+  const pendingSurahSwitchRef = useRef<PendingSurahSwitch | null>(null);
+  const otherSurahCandidateRef = useRef<{
+    surah: number;
+    firstAyah: number;
+    lastLoc: string;
+    latestWord: WordRef;
+    count: number;
+  } | null>(null);
+  const dismissedSwitchSurahRef = useRef<number | null>(null);
+  const tasmiLockedSurahRef = useRef<number | null>(null);
+  const lastAcceptedTasmiWordRef = useRef<WordRef | null>(null);
+  const autoEndAyahRef = useRef<number>(0);
+  const autoEndWordCountRef = useRef<number>(0);
+  const autoDiscoveryRef = useRef<{
+    surah: number;
+    firstAyah: number;
+    lastLoc: string;
+    count: number;
+  } | null>(null);
+  const justCompletedSurahRef = useRef<{ surah: number; lastAyah: number } | null>(null);
+  const autoEndTimerRef = useRef<number | null>(null);
+  const autoSegmentIdRef = useRef<number>(0);
+  const accumulatedElapsedMsRef = useRef<number>(0);
+  const lastRecognizedAtRef = useRef<number>(0);
+  const lastRecognizedLocRef = useRef<string | null>(null);
+  const stopRef = useRef<(() => Promise<void>) | null>(null);
+  const handleEventRef = useRef<((event: EngineEvent) => void) | null>(null);
   const passageWordLocationsRef = useRef<string[]>([]);
   const nextExpectedPassageIndexRef = useRef<number | null>(null);
   const ignoredWrongPositionRef = useRef<string | null>(null);
@@ -177,6 +256,7 @@ export function useTilawaSession(tier: TierName) {
   const skipRecoveryOutcomesRef = useRef(new Map<string, SkipRecoveryOutcome>());
   const resolvedSkipAyahsRef = useRef(new Map<string, number>());
   const revealedWordLocationsRef = useRef(new Set<string>());
+  const furthestRecitedWordRef = useRef<WordRef | null>(null);
   const hintedWordLocationsRef = useRef(new Set<string>());
   const observedWordLocationsRef = useRef(new Set<string>());
   const microphoneContextRef = useRef<AudioContext | null>(null);
@@ -497,6 +577,15 @@ export function useTilawaSession(tier: TierName) {
     setObservedWordLocations(next);
   }, []);
 
+  const advanceFurthestRecitedWord = useCallback((word: WordRef) => {
+    if (!sessionModeRef.current.startsWith("tasmi-")) return;
+    const current = furthestRecitedWordRef.current;
+    if (!current || isWordAfter(word, current)) {
+      furthestRecitedWordRef.current = word;
+      setFurthestRecitedWord(word);
+    }
+  }, []);
+
   const revealForRecitation = useCallback(
     (word: WordRef) => {
       const location = wordLocation(word);
@@ -506,22 +595,422 @@ export function useTilawaSession(tier: TierName) {
       ) {
         const index = passageWordLocationsRef.current.indexOf(location);
         if (index >= 0) addRevealedLocations(passageWordLocationsRef.current.slice(0, index + 1));
-      } else if (sessionModeRef.current === "tasmi-free") {
+      } else if (
+        sessionModeRef.current === "tasmi-free" ||
+        sessionModeRef.current === "tasmi-auto"
+      ) {
         addRevealedLocations([location]);
       }
     },
     [addRevealedLocations],
   );
 
+  const drainSegmentMistakes = useCallback((closingSession: TilawaSession, segmentId: number) => {
+    const allFinalMistakes = closingSession.mistakes();
+    const finalMistakes = allFinalMistakes.filter((mistake) =>
+      isHifzError(mistake.errorClass),
+    );
+    const finalTajweed = allFinalMistakes.filter((mistake) =>
+      isPronunciationClass(mistake.errorClass),
+    );
+    const idPrefix = segmentId > 0 ? `s${segmentId}:` : "";
+    const timeOffset = accumulatedElapsedMsRef.current;
+
+    if (
+      sessionModeRef.current.startsWith("tasmi-") ||
+      sessionModeRef.current === "guided-recall"
+    ) {
+      for (const mistake of finalMistakes) {
+        if (mistake.state !== "confirmed" && mistake.state !== "resolved") continue;
+        const location = wordLocation(mistake.location);
+        const inPassage =
+          sessionModeRef.current === "tasmi-free" ||
+          sessionModeRef.current === "tasmi-auto" ||
+          passageWordLocationsRef.current.includes(location);
+        if (inPassage && !revealedWordLocationsRef.current.has(location)) {
+          addRevealedLocations([location]);
+        }
+      }
+    }
+
+    if (tajweedEnabledRef.current && finalTajweed.length > 0) {
+      setTajweedEvents((previous) => {
+        const next = new Map(previous);
+        for (const event of finalTajweed) {
+          if (!isPronunciationClass(event.errorClass)) continue;
+          if (event.state === "suspected") continue;
+          const location = wordLocation(event.location);
+          if (
+            passageWordLocationsRef.current.length > 0 &&
+            !passageWordLocationsRef.current.includes(location)
+          ) {
+            continue;
+          }
+          next.set(`${idPrefix}${event.id}`, {
+            id: `${idPrefix}${event.id}`,
+            state: event.state,
+            errorClass: event.errorClass,
+            location: event.location,
+            timeMs: event.timeMs + timeOffset,
+            confidence: event.confidence,
+            expected: event.expected,
+            observed: event.observed,
+          });
+        }
+        return next;
+      });
+    }
+
+    if (finalMistakes.length > 0) {
+      setCheckers((previous) => {
+        const next = new Map(previous);
+        for (const mistake of finalMistakes) {
+          const skipAyahKey = `${mistake.location.surah}:${mistake.location.ayah}`;
+          const resolvedSkipTime =
+            mistake.errorClass === "omitted_word" || mistake.errorClass === "skipped_passage"
+              ? resolvedSkipAyahsRef.current.get(skipAyahKey)
+              : undefined;
+          const storedMistake =
+            resolvedSkipTime !== undefined && mistake.timeMs + timeOffset <= resolvedSkipTime
+              ? { ...mistake, id: `${idPrefix}${mistake.id}`, timeMs: mistake.timeMs + timeOffset, state: "resolved" as const }
+              : { ...mistake, id: `${idPrefix}${mistake.id}`, timeMs: mistake.timeMs + timeOffset };
+          next.set(storedMistake.id, storedMistake);
+        }
+        return next;
+      });
+    }
+  }, [addRevealedLocations]);
+
+  const swapActiveSession = useCallback(
+    (nextSession: TilawaSession, drainOldMistakes: boolean) => {
+      const oldSession = sessionRef.current;
+      unsubscribeRef.current?.();
+      unsubscribeRef.current = null;
+
+      if (oldSession) {
+        if (drainOldMistakes) {
+          drainSegmentMistakes(oldSession, autoSegmentIdRef.current);
+        }
+        accumulatedElapsedMsRef.current += oldSession.now();
+        oldSession.dispose();
+      }
+
+      autoSegmentIdRef.current += 1;
+      sessionRef.current = nextSession;
+      unsubscribeRef.current = nextSession.subscribe((ev) => handleEventRef.current?.(ev));
+    },
+    [drainSegmentMistakes],
+  );
+
+  const unlockAutoSurah = useCallback(
+    (completedSurah?: number, completedLastAyah?: number) => {
+      const mode = sessionModeRef.current;
+      if (mode !== "reading-auto" && mode !== "tasmi-auto") return;
+      const engine = engineRef.current;
+      if (!engine || !sessionRef.current) return;
+
+      if (autoEndTimerRef.current !== null) {
+        window.clearTimeout(autoEndTimerRef.current);
+        autoEndTimerRef.current = null;
+      }
+
+      justCompletedSurahRef.current =
+        completedSurah !== undefined && completedLastAyah !== undefined
+          ? { surah: completedSurah, lastAyah: completedLastAyah }
+          : null;
+      autoDiscoveryRef.current = null;
+      otherSurahCandidateRef.current = null;
+      dismissedSwitchSurahRef.current = null;
+      pendingSurahSwitchRef.current = null;
+      setPendingSurahSwitch(null);
+      autoPhaseRef.current = "discovering";
+      autoLockedSurahRef.current = null;
+      tasmiLockedSurahRef.current = null;
+      lastAcceptedTasmiWordRef.current = null;
+      autoEndAyahRef.current = 0;
+      autoEndWordCountRef.current = 0;
+      passageWordLocationsRef.current = [];
+      nextExpectedPassageIndexRef.current = null;
+      ignoredWrongPositionRef.current = null;
+      setAutoPhase("discovering");
+      setAutoLockedSurah(null);
+      setExpectedWord(null);
+      lastRecognizedAtRef.current = Date.now();
+      lastRecognizedLocRef.current = null;
+
+      const freeSession = engine.startFreeRecitation({
+        countSelfCorrections: mode === "tasmi-auto",
+      });
+      swapActiveSession(freeSession, true);
+    },
+    [swapActiveSession],
+  );
+
+  const lockAutoSurah = useCallback(
+    (surah: number, fromAyah: number, currentWord: WordRef) => {
+      const mode = sessionModeRef.current;
+      if (mode !== "reading-auto" && mode !== "tasmi-auto") return;
+      const engine = engineRef.current;
+      const info = resolveAutoSurahRef.current?.(surah, fromAyah);
+      if (!engine || !info) return;
+
+      // In Tasmi Auto, jumping backward to an earlier Surah or earlier ayah
+      // re-hides upcoming words from memory so only words up to the current
+      // spoken word are revealed.
+      if (
+        mode === "tasmi-auto" &&
+        furthestRecitedWordRef.current &&
+        isWordAfter(furthestRecitedWordRef.current, currentWord)
+      ) {
+        furthestRecitedWordRef.current = currentWord;
+        setFurthestRecitedWord(currentWord);
+        const filtered = new Set<string>();
+        for (const loc of revealedWordLocationsRef.current) {
+          const [s, a, w] = loc.split(":").map(Number);
+          if (
+            s !== surah ||
+            a < currentWord.ayah ||
+            (a === currentWord.ayah && w <= currentWord.word)
+          ) {
+            filtered.add(loc);
+          }
+        }
+        filtered.add(wordLocation(currentWord));
+        revealedWordLocationsRef.current = filtered;
+        setRevealedWordLocations(filtered);
+      }
+
+      const wasLocked = autoPhaseRef.current === "locked";
+      const memSession = engine.startMemorization(info.passage, {
+        confirm: { after: "next-word" },
+        countSelfCorrections: mode === "tasmi-auto",
+        pronunciation: tajweedEnabledRef.current ? true : undefined,
+      });
+
+      justCompletedSurahRef.current = null;
+      autoDiscoveryRef.current = null;
+      otherSurahCandidateRef.current = null;
+      dismissedSwitchSurahRef.current = null;
+      pendingSurahSwitchRef.current = null;
+      setPendingSurahSwitch(null);
+      autoPhaseRef.current = "locked";
+      autoLockedSurahRef.current = surah;
+      if (mode === "tasmi-auto") {
+        tasmiLockedSurahRef.current = surah;
+        lastAcceptedTasmiWordRef.current = currentWord;
+      }
+      autoEndAyahRef.current = info.passage.toAyah;
+      autoEndWordCountRef.current = info.lastAyahWordCount;
+      passageWordLocationsRef.current = info.wordLocations;
+      const currentIdx = info.wordLocations.indexOf(wordLocation(currentWord));
+      nextExpectedPassageIndexRef.current = currentIdx >= 0 ? currentIdx + 1 : 0;
+      ignoredWrongPositionRef.current = null;
+      setAutoPhase("locked");
+      setAutoLockedSurah(surah);
+      setRecitedSurahs((previous) =>
+        previous.includes(surah) ? previous : [...previous, surah],
+      );
+
+      swapActiveSession(memSession, wasLocked);
+    },
+    [swapActiveSession],
+  );
+
+  const confirmSurahSwitch = useCallback(() => {
+    const pending = pendingSurahSwitchRef.current;
+    if (!pending) return;
+    if (sessionModeRef.current !== "reading-auto") return;
+
+    if (autoEndTimerRef.current !== null) {
+      window.clearTimeout(autoEndTimerRef.current);
+      autoEndTimerRef.current = null;
+    }
+
+    const loc = wordLocation(pending.word);
+    lastRecognizedAtRef.current = Date.now();
+    lastRecognizedLocRef.current = loc;
+    setObservedWord(pending.word);
+    setExpectedWord(null);
+    addObservedLocation(loc);
+    setRecitedAyahs((previous) => {
+      const key = `${pending.word.surah}:${pending.word.ayah}`;
+      if (previous.has(key)) return previous;
+      const next = new Set(previous);
+      next.add(key);
+      return next;
+    });
+    lockAutoSurah(pending.surah, pending.ayah, pending.word);
+  }, [addObservedLocation, lockAutoSurah]);
+
+  const dismissSurahSwitch = useCallback(() => {
+    const pending = pendingSurahSwitchRef.current;
+    if (!pending) return;
+    dismissedSwitchSurahRef.current = pending.surah;
+    otherSurahCandidateRef.current = null;
+    pendingSurahSwitchRef.current = null;
+    setPendingSurahSwitch(null);
+  }, []);
+
+  useEffect(() => {
+    if (!promptOnReadingSurahSwitch && pendingSurahSwitchRef.current !== null) {
+      pendingSurahSwitchRef.current = null;
+      otherSurahCandidateRef.current = null;
+      dismissedSwitchSurahRef.current = null;
+      setPendingSurahSwitch(null);
+    }
+  }, [promptOnReadingSurahSwitch]);
+
   const handleEvent = useCallback((event: EngineEvent) => {
+    const isAutoMode =
+      sessionModeRef.current === "reading-auto" || sessionModeRef.current === "tasmi-auto";
+    const isAutoLocked = isAutoMode && autoPhaseRef.current === "locked";
+    const timeOffset = accumulatedElapsedMsRef.current;
+    const idPrefix = autoSegmentIdRef.current > 0 ? `s${autoSegmentIdRef.current}:` : "";
+
     if (event.type === "position") {
       setPositionState(event.state);
       if (event.state === "locked") {
         if (event.observed[0]) {
           const word = event.observed[0].word;
           const location = wordLocation(word);
+
+          // Ignore lingering tail audio frames from the Surah we just finished
+          if (
+            isAutoMode &&
+            autoPhaseRef.current === "discovering" &&
+            justCompletedSurahRef.current &&
+            word.surah === justCompletedSurahRef.current.surah &&
+            word.ayah >= justCompletedSurahRef.current.lastAyah
+          ) {
+            return;
+          }
+
+          // While locked onto a Surah during Tasmi, ignore detections from any
+          // other Surah until the current Surah finishes or the session ends.
+          if (
+            tasmiLockedSurahRef.current !== null &&
+            word.surah !== tasmiLockedSurahRef.current
+          ) {
+            return;
+          }
+
+          // While locked onto a Surah in Reading Auto mode:
+          // - If mid-Surah switch prompt is disabled, stay strictly voice-locked
+          //   on the current Surah until it finishes or the session ends.
+          // - If enabled, require 2 distinct words in another Surah before showing
+          //   a top confirmation banner, keeping the current page/highlight intact.
+          if (
+            sessionModeRef.current === "reading-auto" &&
+            isAutoLocked &&
+            autoLockedSurahRef.current !== null
+          ) {
+            if (word.surah !== autoLockedSurahRef.current) {
+              if (!promptOnReadingSurahSwitchRef.current) {
+                return;
+              }
+              lastRecognizedAtRef.current = Date.now();
+              if (dismissedSwitchSurahRef.current === word.surah) {
+                return;
+              }
+              if (
+                dismissedSwitchSurahRef.current !== null &&
+                word.surah !== dismissedSwitchSurahRef.current
+              ) {
+                dismissedSwitchSurahRef.current = null;
+              }
+              const candidate = otherSurahCandidateRef.current;
+              if (candidate && candidate.surah === word.surah) {
+                if (candidate.lastLoc !== location) {
+                  candidate.lastLoc = location;
+                  candidate.latestWord = word;
+                  candidate.count += 1;
+                }
+                if (candidate.count >= 2) {
+                  const nextPending: PendingSurahSwitch = {
+                    surah: word.surah,
+                    ayah: candidate.firstAyah,
+                    word,
+                  };
+                  pendingSurahSwitchRef.current = nextPending;
+                  setPendingSurahSwitch((prev) =>
+                    prev &&
+                      prev.surah === nextPending.surah &&
+                      prev.ayah === nextPending.ayah &&
+                      prev.word.ayah === nextPending.word.ayah &&
+                      prev.word.word === nextPending.word.word
+                      ? prev
+                      : nextPending,
+                  );
+                }
+              } else {
+                otherSurahCandidateRef.current = {
+                  surah: word.surah,
+                  firstAyah: word.ayah,
+                  lastLoc: location,
+                  latestWord: word,
+                  count: 1,
+                };
+              }
+              return;
+            }
+
+            // Reciter is on (or returned to) the current locked Surah: clear any
+            // pending switch prompt or dismissal for another Surah.
+            if (otherSurahCandidateRef.current !== null) {
+              otherSurahCandidateRef.current = null;
+            }
+            if (dismissedSwitchSurahRef.current !== null) {
+              dismissedSwitchSurahRef.current = null;
+            }
+            if (pendingSurahSwitchRef.current !== null) {
+              pendingSurahSwitchRef.current = null;
+              setPendingSurahSwitch(null);
+            }
+          }
+
+          const isTasmi = sessionModeRef.current.startsWith("tasmi-");
+          const enforcePassageCursor =
+            sessionModeRef.current === "tasmi-specific" ||
+            (sessionModeRef.current === "tasmi-auto" && isAutoLocked);
+          const nextExpectedIndex = nextExpectedPassageIndexRef.current;
+          const passageExpected =
+            nextExpectedIndex === null
+              ? null
+              : wordRefAt(passageWordLocationsRef.current, nextExpectedIndex);
+          const tasmiAnchor =
+            isTasmi && (!isAutoMode || isAutoLocked)
+              ? lastAcceptedTasmiWordRef.current ??
+                (enforcePassageCursor ? passageExpected : null)
+              : null;
+
+          // During Tasmi, silently ignore forward jumps beyond the immediate
+          // next ayah (N+2 and further), and early jumps into N+1 while still
+          // far from the end of ayah N.
+          if (tasmiAnchor && word.surah === tasmiAnchor.surah) {
+            if (word.ayah > tasmiAnchor.ayah + 1) {
+              return;
+            }
+            const candidateIndex = passageWordLocationsRef.current.indexOf(location);
+            if (
+              enforcePassageCursor &&
+              passageExpected &&
+              word.ayah === tasmiAnchor.ayah + 1 &&
+              passageExpected.ayah === tasmiAnchor.ayah &&
+              nextExpectedIndex !== null &&
+              candidateIndex >= 0 &&
+              candidateIndex - nextExpectedIndex >= 3
+            ) {
+              return;
+            }
+          }
+
+          if (location !== lastRecognizedLocRef.current) {
+            lastRecognizedLocRef.current = location;
+            lastRecognizedAtRef.current = Date.now();
+          }
+
           const observedIndex = passageWordLocationsRef.current.indexOf(location);
-          const replayedSkippedPosition = resolveSkipRecovery(word, event.timeMs);
+          const replayedSkippedPosition = resolveSkipRecovery(word, event.timeMs + timeOffset);
           if (replayedSkippedPosition && observedIndex >= 0) {
             // Re-anchor the passage cursor at either accepted restart point.
             nextExpectedPassageIndexRef.current = observedIndex;
@@ -551,7 +1040,7 @@ export function useTilawaSession(tier: TierName) {
           if (outsideSpecificPassage) {
             reportOutOfPassage(
               word,
-              event.timeMs,
+              event.timeMs + timeOffset,
               event.observed[0].confidence,
               event.expected,
             );
@@ -566,16 +1055,11 @@ export function useTilawaSession(tier: TierName) {
           }
 
           // A locked SDK candidate can appear as both expected and observed; keep our own passage cursor.
-          const nextExpectedIndex = nextExpectedPassageIndexRef.current;
-          const passageExpected =
-            nextExpectedIndex === null
-              ? null
-              : wordRefAt(passageWordLocationsRef.current, nextExpectedIndex);
           if (
-            sessionModeRef.current === "tasmi-specific" &&
+            enforcePassageCursor &&
             passageExpected &&
             word.surah === passageExpected.surah &&
-            word.ayah !== passageExpected.ayah &&
+            word.ayah < passageExpected.ayah &&
             nextExpectedIndex !== null &&
             observedIndex >= 0 &&
             Math.abs(observedIndex - nextExpectedIndex) >= 3
@@ -586,14 +1070,14 @@ export function useTilawaSession(tier: TierName) {
             reportWrongPosition(
               passageExpected,
               word,
-              event.timeMs,
+              event.timeMs + timeOffset,
               event.observed[0].confidence,
             );
             return;
           }
 
           if (
-            sessionModeRef.current === "tasmi-specific" &&
+            enforcePassageCursor &&
             nextExpectedIndex !== null &&
             observedIndex === nextExpectedIndex
           ) {
@@ -608,10 +1092,8 @@ export function useTilawaSession(tier: TierName) {
               ? previous
               : word,
           );
-          const skippedExpected =
-            sessionModeRef.current === "tasmi-specific" ? passageExpected : event.expected;
-          const skippedExpectedIndex =
-            sessionModeRef.current === "tasmi-specific" ? nextExpectedIndex : expectedIndex;
+          const skippedExpected = enforcePassageCursor ? passageExpected : event.expected;
+          const skippedExpectedIndex = enforcePassageCursor ? nextExpectedIndex : expectedIndex;
           if (
             skippedExpected &&
             skippedExpectedIndex !== null &&
@@ -621,7 +1103,7 @@ export function useTilawaSession(tier: TierName) {
             reportSkippedPosition(
               skippedExpected,
               word,
-              event.timeMs,
+              event.timeMs + timeOffset,
               event.observed[0].confidence,
             );
           }
@@ -631,10 +1113,14 @@ export function useTilawaSession(tier: TierName) {
             replayedSkippedPosition ||
             (event.expected && wordLocation(event.expected) === location);
           if (guidedRecallCorrect) {
+            if (isTasmi) {
+              lastAcceptedTasmiWordRef.current = word;
+            }
             if (observedIndex >= 0) {
               nextExpectedPassageIndexRef.current = observedIndex + 1;
             }
             addObservedLocation(location);
+            advanceFurthestRecitedWord(word);
             if (!revealedWordLocationsRef.current.has(location)) {
               const revealWord =
                 sessionModeRef.current === "guided-recall" ? event.expected : word;
@@ -647,6 +1133,50 @@ export function useTilawaSession(tier: TierName) {
               next.add(key);
               return next;
             });
+            setRecitedSurahs((previous) =>
+              previous.includes(word.surah) ? previous : [...previous, word.surah],
+            );
+          }
+
+          // Auto mode stage transitions
+          if (isAutoMode && autoPhaseRef.current === "discovering") {
+            const candidate = autoDiscoveryRef.current;
+            if (candidate && candidate.surah === word.surah) {
+              if (candidate.lastLoc !== location) {
+                candidate.lastLoc = location;
+                candidate.count += 1;
+              }
+              if (candidate.count >= 2) {
+                lockAutoSurah(word.surah, candidate.firstAyah, word);
+              }
+            } else {
+              autoDiscoveryRef.current = {
+                surah: word.surah,
+                firstAyah: word.ayah,
+                lastLoc: location,
+                count: 1,
+              };
+            }
+          } else if (
+            isAutoLocked &&
+            autoLockedSurahRef.current !== null &&
+            word.surah === autoLockedSurahRef.current &&
+            word.ayah === autoEndAyahRef.current &&
+            word.word >= autoEndWordCountRef.current &&
+            autoEndTimerRef.current === null
+          ) {
+            const finishedSurah = autoLockedSurahRef.current;
+            const finishedLastAyah = autoEndAyahRef.current;
+            autoEndTimerRef.current = window.setTimeout(() => {
+              autoEndTimerRef.current = null;
+              if (finishedSurah === 114) {
+                // End of Surah An-Nas (114): complete the session cleanly.
+                void stopRef.current?.();
+              } else {
+                // Any earlier Surah: return seamlessly to Free Discovery.
+                unlockAutoSurah(finishedSurah, finishedLastAyah);
+              }
+            }, 450);
           }
         }
       } else {
@@ -657,6 +1187,31 @@ export function useTilawaSession(tier: TierName) {
     }
 
     if (event.type === "checker" && isPronunciationClass(event.errorClass)) {
+      if (
+        tasmiLockedSurahRef.current !== null &&
+        event.location.surah !== tasmiLockedSurahRef.current
+      ) {
+        return;
+      }
+      if (
+        sessionModeRef.current === "reading-auto" &&
+        isAutoLocked &&
+        autoLockedSurahRef.current !== null &&
+        event.location.surah !== autoLockedSurahRef.current
+      ) {
+        return;
+      }
+      const tasmiCheckerAnchor =
+        sessionModeRef.current.startsWith("tasmi-") && (!isAutoMode || isAutoLocked)
+          ? lastAcceptedTasmiWordRef.current
+          : null;
+      if (
+        tasmiCheckerAnchor &&
+        event.location.surah === tasmiCheckerAnchor.surah &&
+        event.location.ayah > tasmiCheckerAnchor.ayah + 1
+      ) {
+        return;
+      }
       if (!tajweedEnabledRef.current || event.state === "suspected") return;
       const location = wordLocation(event.location);
       if (
@@ -666,14 +1221,15 @@ export function useTilawaSession(tier: TierName) {
         return;
       }
       const errorClass = event.errorClass;
+      const scopedId = `${idPrefix}${event.id}`;
       setTajweedEvents((previous) => {
         const next = new Map(previous);
-        next.set(event.id, {
-          id: event.id,
+        next.set(scopedId, {
+          id: scopedId,
           state: event.state,
           errorClass,
           location: event.location,
-          timeMs: event.timeMs,
+          timeMs: event.timeMs + timeOffset,
           confidence: event.confidence,
           expected: event.expected,
           observed: event.observed,
@@ -684,6 +1240,31 @@ export function useTilawaSession(tier: TierName) {
     }
 
     if (event.type !== "checker" || !isHifzError(event.errorClass)) return;
+    if (
+      tasmiLockedSurahRef.current !== null &&
+      event.location.surah !== tasmiLockedSurahRef.current
+    ) {
+      return;
+    }
+    if (
+      sessionModeRef.current === "reading-auto" &&
+      isAutoLocked &&
+      autoLockedSurahRef.current !== null &&
+      event.location.surah !== autoLockedSurahRef.current
+    ) {
+      return;
+    }
+    const tasmiCheckerAnchor =
+      sessionModeRef.current.startsWith("tasmi-") && (!isAutoMode || isAutoLocked)
+        ? lastAcceptedTasmiWordRef.current
+        : null;
+    if (
+      tasmiCheckerAnchor &&
+      event.location.surah === tasmiCheckerAnchor.surah &&
+      event.location.ayah > tasmiCheckerAnchor.ayah + 1
+    ) {
+      return;
+    }
     const checkerLocation = wordLocation(event.location);
     if (
       (sessionModeRef.current === "tasmi-specific" ||
@@ -692,34 +1273,41 @@ export function useTilawaSession(tier: TierName) {
       !passageWordLocationsRef.current.includes(checkerLocation)
     ) {
       if (event.state === "confirmed" || event.due) {
-        reportOutOfPassage(event.location, event.timeMs, event.confidence);
+        reportOutOfPassage(event.location, event.timeMs + timeOffset, event.confidence);
       }
       return;
     }
+    const scopedId = `${idPrefix}${event.id}`;
+    const adjustedTime = event.timeMs + timeOffset;
     const skipAyahKey = `${event.location.surah}:${event.location.ayah}`;
     const resolvedSkipTime =
       event.errorClass === "omitted_word" || event.errorClass === "skipped_passage"
         ? resolvedSkipAyahsRef.current.get(skipAyahKey)
         : undefined;
     const eventWasAlreadyResolved =
-      resolvedSkipTime !== undefined && event.timeMs <= resolvedSkipTime;
+      resolvedSkipTime !== undefined && adjustedTime <= resolvedSkipTime;
     const isPendingSkipChecker =
       !eventWasAlreadyResolved &&
       !skipRecoveryOutcomesRef.current.has(skipAyahKey) &&
       (event.errorClass === "omitted_word" || event.errorClass === "skipped_passage") &&
       (event.state === "confirmed" || (event.state === "suspected" && event.due));
+    const scopedEvent: CheckerEvent = {
+      ...event,
+      id: scopedId,
+      timeMs: adjustedTime,
+    };
     if (isPendingSkipChecker) {
-      pendingSkippedCheckersRef.current.set(event.id, event);
+      pendingSkippedCheckersRef.current.set(scopedId, scopedEvent);
       setSkipRecoveryFeedback(null);
     } else {
-      pendingSkippedCheckersRef.current.delete(event.id);
+      pendingSkippedCheckersRef.current.delete(scopedId);
     }
     const storedEvent = eventWasAlreadyResolved
-      ? { ...event, state: "resolved" as const }
-      : event;
+      ? { ...scopedEvent, state: "resolved" as const }
+      : scopedEvent;
     setCheckers((previous) => {
       const next = new Map(previous);
-      next.set(event.id, storedEvent);
+      next.set(scopedId, storedEvent);
       return next;
     });
     if (
@@ -731,6 +1319,7 @@ export function useTilawaSession(tier: TierName) {
       const location = checkerLocation;
       const inPassage =
         sessionModeRef.current === "tasmi-free" ||
+        sessionModeRef.current === "tasmi-auto" ||
         passageWordLocationsRef.current.includes(location);
       if (inPassage && !revealedWordLocationsRef.current.has(location)) {
         addRevealedLocations([location]);
@@ -739,13 +1328,17 @@ export function useTilawaSession(tier: TierName) {
   }, [
     addObservedLocation,
     addRevealedLocations,
+    advanceFurthestRecitedWord,
+    lockAutoSurah,
     reportOutOfPassage,
     reportSkippedPosition,
     reportWrongPosition,
     resolveSkipRecovery,
     resolveWrongPositionAyah,
     revealForRecitation,
+    unlockAutoSurah,
   ]);
+  handleEventRef.current = handleEvent;
 
   const resetTasmiState = useCallback(() => {
     const revealed = new Set<string>();
@@ -760,9 +1353,11 @@ export function useTilawaSession(tier: TierName) {
     setSkipRecoveryOutcomes(new Map());
     setSkipRecoveryFeedback(null);
     revealedWordLocationsRef.current = revealed;
+    furthestRecitedWordRef.current = null;
     hintedWordLocationsRef.current = hinted;
     observedWordLocationsRef.current = observed;
     setRevealedWordLocations(revealed);
+    setFurthestRecitedWord(null);
     setHintedWordLocations(hinted);
     setObservedWordLocations(observed);
     setTajweedEvents(new Map());
@@ -778,12 +1373,26 @@ export function useTilawaSession(tier: TierName) {
     setHintedWordLocations(next);
   }, []);
 
+  const revealHintLocations = useCallback(
+    (locations: string[]) => {
+      const fresh = locations.filter(
+        (location) => !revealedWordLocationsRef.current.has(location),
+      );
+      if (fresh.length === 0) return;
+      addRevealedLocations(fresh);
+      addHintedLocations(fresh);
+      setHintsUsedCount((count) => count + 1);
+    },
+    [addHintedLocations, addRevealedLocations],
+  );
+
   const revealHintWord = useCallback(
     (location: string) => {
       if (!sessionModeRef.current.startsWith("tasmi-")) return;
       if (hintedWordLocationsRef.current.has(location)) return;
       const inPassage =
         sessionModeRef.current === "tasmi-free" ||
+        sessionModeRef.current === "tasmi-auto" ||
         passageWordLocationsRef.current.includes(location);
       if (!inPassage) return;
 
@@ -806,6 +1415,28 @@ export function useTilawaSession(tier: TierName) {
       addRevealedLocations([expectedLocation]);
       addHintedLocations([expectedLocation]);
       // Free tasmi reveals one word per hint action.
+      setHintsUsedCount((count) => count + 1);
+      return;
+    }
+
+    if (sessionModeRef.current === "tasmi-auto") {
+      if (expectedLocation && !revealedWordLocationsRef.current.has(expectedLocation)) {
+        addRevealedLocations([expectedLocation]);
+        addHintedLocations([expectedLocation]);
+        setHintsUsedCount((count) => count + 1);
+        return;
+      }
+      if (wordLocations.length === 0) return;
+      const expectedIndex = expectedLocation
+        ? wordLocations.indexOf(expectedLocation)
+        : nextExpectedPassageIndexRef.current ?? 0;
+      const startIndex = expectedIndex >= 0 ? expectedIndex : 0;
+      const nextWord = wordLocations
+        .slice(startIndex)
+        .find((location) => !revealedWordLocationsRef.current.has(location));
+      if (!nextWord) return;
+      addRevealedLocations([nextWord]);
+      addHintedLocations([nextWord]);
       setHintsUsedCount((count) => count + 1);
       return;
     }
@@ -888,13 +1519,43 @@ export function useTilawaSession(tier: TierName) {
 
       setError(null);
       setOfflineSetupRequired(false);
+      setEndedByInactivity(false);
       setPhase("starting");
       setCheckers(new Map());
       setRecitedAyahs(new Set());
+      setRecitedSurahs([]);
       resetTasmiState();
       sessionModeRef.current = options.mode;
+      resolveAutoSurahRef.current = options.resolveAutoSurah;
+      const isAuto =
+        options.mode === "reading-auto" || options.mode === "tasmi-auto";
+      autoPhaseRef.current = isAuto ? "discovering" : null;
+      autoLockedSurahRef.current = null;
+      tasmiLockedSurahRef.current =
+        options.mode === "tasmi-specific" && options.passage
+          ? options.passage.surah
+          : null;
+      lastAcceptedTasmiWordRef.current = null;
+      autoEndAyahRef.current = 0;
+      autoEndWordCountRef.current = 0;
+      autoDiscoveryRef.current = null;
+      otherSurahCandidateRef.current = null;
+      dismissedSwitchSurahRef.current = null;
+      pendingSurahSwitchRef.current = null;
+      setPendingSurahSwitch(null);
+      justCompletedSurahRef.current = null;
+      autoSegmentIdRef.current = 0;
+      accumulatedElapsedMsRef.current = 0;
+      if (autoEndTimerRef.current !== null) {
+        window.clearTimeout(autoEndTimerRef.current);
+        autoEndTimerRef.current = null;
+      }
+      setAutoPhase(isAuto ? "discovering" : null);
+      setAutoLockedSurah(null);
       tajweedEnabledRef.current =
-        Boolean(options.tajweed) && options.mode !== "tasmi-free";
+        Boolean(options.tajweed) &&
+        options.mode !== "tasmi-free" &&
+        options.mode !== "reading-free";
       setTajweedEvents(new Map());
       passageWordLocationsRef.current = options.passageWordLocations ?? [];
       nextExpectedPassageIndexRef.current =
@@ -922,28 +1583,53 @@ export function useTilawaSession(tier: TierName) {
       try {
         const engine = await ensureEngine();
 
-        if (options.mode !== "tasmi-free") {
+        if (
+          options.mode === "tasmi-free" ||
+          options.mode === "reading-free" ||
+          options.mode === "reading-auto" ||
+          options.mode === "tasmi-auto"
+        ) {
+          session = engine.startFreeRecitation({
+            countSelfCorrections: options.mode.startsWith("tasmi-"),
+          });
+        } else {
           if (!options.passage) throw new Error("لم يتم تحديد المقطع المطلوب.");
           session = engine.startMemorization(options.passage, {
             confirm: { after: "next-word" },
             countSelfCorrections: options.mode.startsWith("tasmi-"),
             pronunciation: tajweedEnabledRef.current ? true : undefined,
           });
-        } else {
-          session = engine.startFreeRecitation({ countSelfCorrections: true });
         }
 
         sessionRef.current = session;
-        unsubscribeRef.current = session.subscribe(handleEvent);
+        unsubscribeRef.current = session.subscribe((ev) => handleEventRef.current?.(ev));
 
-        const mic = await engine.listen(session, {
-          prepared: prepared ?? undefined,
-          onLevel: (level) => setAudioLevel(level),
-          onError: (reason) => setError(describeError(reason)),
-        });
+        if (isAuto) {
+          const bridge = await startLiveMicBridge({
+            prepared,
+            onLevel: (level) => setAudioLevel(level),
+            onAudio: (samples, sampleRate) => {
+              const activeSession = sessionRef.current;
+              if (!activeSession || activeSession.state !== "active") return;
+              void activeSession.pushAudio(samples, sampleRate).catch((reason) => {
+                if (!(reason instanceof SessionEndedError)) {
+                  setError(describeError(reason));
+                }
+              });
+            },
+          });
+          prepared = null;
+          liveMicRef.current = bridge;
+        } else {
+          const mic = await engine.listen(session, {
+            prepared: prepared ?? undefined,
+            onLevel: (level) => setAudioLevel(level),
+            onError: (reason) => setError(describeError(reason)),
+          });
+          prepared = null;
+          micRef.current = mic;
+        }
 
-        prepared = null;
-        micRef.current = mic;
         setPhase("listening");
       } catch (reason) {
         prepared?.release();
@@ -953,6 +1639,11 @@ export function useTilawaSession(tier: TierName) {
         unsubscribeRef.current = null;
         session?.dispose();
         sessionRef.current = null;
+        autoPhaseRef.current = null;
+        tasmiLockedSurahRef.current = null;
+        lastAcceptedTasmiWordRef.current = null;
+        setAutoPhase(null);
+        setAutoLockedSurah(null);
         setError(describeError(reason));
         setPhase("idle");
       }
@@ -1010,13 +1701,26 @@ export function useTilawaSession(tier: TierName) {
     if (phase !== "listening" && phase !== "paused") return;
     setPhase("stopping");
 
+    if (autoEndTimerRef.current !== null) {
+      window.clearTimeout(autoEndTimerRef.current);
+      autoEndTimerRef.current = null;
+    }
+
     const mic = micRef.current;
     micRef.current = null;
+    const bridge = liveMicRef.current;
+    liveMicRef.current = null;
     const session = sessionRef.current;
 
     try {
-      if (mic) await mic.stop();
-      else await session?.end();
+      if (bridge) {
+        await bridge.stop();
+        await session?.end();
+      } else if (mic) {
+        await mic.stop();
+      } else {
+        await session?.end();
+      }
     } catch (reason) {
       setError(describeError(reason));
     }
@@ -1025,102 +1729,74 @@ export function useTilawaSession(tier: TierName) {
     unsubscribeRef.current = null;
 
     if (session) {
-      const allFinalMistakes = session.mistakes();
-      const finalMistakes = allFinalMistakes.filter((mistake) =>
-        isHifzError(mistake.errorClass),
-      );
-      const finalTajweed = allFinalMistakes.filter((mistake) =>
-        isPronunciationClass(mistake.errorClass),
-      );
-      if (
-        sessionModeRef.current.startsWith("tasmi-") ||
-        sessionModeRef.current === "guided-recall"
-      ) {
-        for (const mistake of finalMistakes) {
-          if (mistake.state !== "confirmed" && mistake.state !== "resolved") continue;
-          const location = wordLocation(mistake.location);
-          const inPassage =
-            sessionModeRef.current === "tasmi-free" ||
-            passageWordLocationsRef.current.includes(location);
-          if (inPassage && !revealedWordLocationsRef.current.has(location)) {
-            addRevealedLocations([location]);
-          }
-        }
-      }
-      if (tajweedEnabledRef.current && finalTajweed.length > 0) {
-        setTajweedEvents((previous) => {
-          const next = new Map(previous);
-          for (const event of finalTajweed) {
-            if (!isPronunciationClass(event.errorClass)) continue;
-            if (event.state === "suspected") continue;
-            const location = wordLocation(event.location);
-            if (
-              passageWordLocationsRef.current.length > 0 &&
-              !passageWordLocationsRef.current.includes(location)
-            ) {
-              continue;
-            }
-            next.set(event.id, {
-              id: event.id,
-              state: event.state,
-              errorClass: event.errorClass,
-              location: event.location,
-              timeMs: event.timeMs,
-              confidence: event.confidence,
-              expected: event.expected,
-              observed: event.observed,
-            });
-          }
-          return next;
-        });
-      }
-      setCheckers((previous) => {
-        const next = new Map(previous);
-        for (const mistake of finalMistakes) {
-          const skipAyahKey = `${mistake.location.surah}:${mistake.location.ayah}`;
-          const resolvedSkipTime =
-            mistake.errorClass === "omitted_word" || mistake.errorClass === "skipped_passage"
-              ? resolvedSkipAyahsRef.current.get(skipAyahKey)
-              : undefined;
-          const storedMistake =
-            resolvedSkipTime !== undefined && mistake.timeMs <= resolvedSkipTime
-              ? { ...mistake, state: "resolved" as const }
-              : mistake;
-          next.set(mistake.id, storedMistake);
-        }
-        return next;
-      });
-      setElapsedMs(session.now());
+      drainSegmentMistakes(session, autoSegmentIdRef.current);
+      setElapsedMs(accumulatedElapsedMsRef.current + session.now());
       session.dispose();
       sessionRef.current = null;
       setHasFinishedSession(true);
     }
 
+    autoPhaseRef.current = null;
+    autoLockedSurahRef.current = null;
+    tasmiLockedSurahRef.current = null;
+    lastAcceptedTasmiWordRef.current = null;
+    autoDiscoveryRef.current = null;
+    otherSurahCandidateRef.current = null;
+    dismissedSwitchSurahRef.current = null;
+    pendingSurahSwitchRef.current = null;
+    setPendingSurahSwitch(null);
+    justCompletedSurahRef.current = null;
+    setAutoPhase(null);
+    setAutoLockedSurah(null);
     microphoneContextRef.current = null;
     microphoneStreamRef.current = null;
     setPhase("idle");
     setPositionState("idle");
     setAudioLevel(-100);
-  }, [addRevealedLocations, phase]);
+  }, [drainSegmentMistakes, phase]);
+  stopRef.current = stop;
 
   const reset = useCallback(() => {
     if (phase !== "idle") return;
     setCheckers(new Map());
     setRecitedAyahs(new Set());
+    setRecitedSurahs([]);
     setElapsedMs(0);
     setError(null);
     setPositionState("idle");
     setObservedWord(null);
     setExpectedWord(null);
+    setAutoPhase(null);
+    setAutoLockedSurah(null);
+    otherSurahCandidateRef.current = null;
+    dismissedSwitchSurahRef.current = null;
+    pendingSurahSwitchRef.current = null;
+    setPendingSurahSwitch(null);
+    tasmiLockedSurahRef.current = null;
+    lastAcceptedTasmiWordRef.current = null;
+    setEndedByInactivity(false);
+    accumulatedElapsedMsRef.current = 0;
+    lastRecognizedAtRef.current = 0;
+    lastRecognizedLocRef.current = null;
     resetTasmiState();
   }, [phase, resetTasmiState]);
 
   useEffect(() => {
     if (phase !== "listening") return;
+    lastRecognizedAtRef.current = Date.now();
+    lastRecognizedLocRef.current = null;
     const timer = window.setInterval(() => {
       const session = sessionRef.current;
-      if (session) setElapsedMs(session.now());
-    }, 500);
+      if (session) setElapsedMs(accumulatedElapsedMsRef.current + session.now());
+      if (
+        lastRecognizedAtRef.current > 0 &&
+        Date.now() - lastRecognizedAtRef.current >= INACTIVITY_TIMEOUT_MS
+      ) {
+        lastRecognizedAtRef.current = 0;
+        setEndedByInactivity(true);
+        void stopRef.current?.();
+      }
+    }, 250);
     return () => window.clearInterval(timer);
   }, [phase]);
 
@@ -1135,17 +1811,23 @@ export function useTilawaSession(tier: TierName) {
 
   useEffect(() => {
     return () => {
+      if (autoEndTimerRef.current !== null) {
+        window.clearTimeout(autoEndTimerRef.current);
+      }
       unsubscribeRef.current?.();
       unsubscribeRef.current = null;
       const session = sessionRef.current;
       sessionRef.current = null;
       const mic = micRef.current;
       micRef.current = null;
+      const bridge = liveMicRef.current;
+      liveMicRef.current = null;
       const engine = engineRef.current;
       engineRef.current = null;
       engineTierRef.current = null;
       void (async () => {
         try {
+          if (bridge) await bridge.stop();
           if (mic) await mic.stop();
         } catch {
           // The session may already have ended.
@@ -1323,24 +2005,46 @@ export function useTilawaSession(tier: TierName) {
         expectedLocation &&
         !revealedWordLocations.has(expectedLocation),
       )
-      : sessionModeRef.current === "tasmi-specific" &&
-      passageWordLocationsRef.current
-        .slice(expectedIndex >= 0 ? expectedIndex : 0)
-        .some(
-          (location) => !revealedWordLocations.has(location),
-        );
+      : sessionModeRef.current === "tasmi-auto"
+        ? Boolean(
+          (expectedLocation && !revealedWordLocations.has(expectedLocation)) ||
+          (autoPhase === "locked" &&
+            passageWordLocationsRef.current
+              .slice(
+                expectedIndex >= 0
+                  ? expectedIndex
+                  : nextExpectedPassageIndexRef.current ?? 0,
+              )
+              .some((location) => !revealedWordLocations.has(location))),
+        )
+        : sessionModeRef.current === "tasmi-specific" &&
+        passageWordLocationsRef.current
+          .slice(expectedIndex >= 0 ? expectedIndex : 0)
+          .some(
+            (location) => !revealedWordLocations.has(location),
+          );
   const mistakeLocations = new Set(mistakes.map((mistake) => wordLocation(mistake.location)));
-  const observedMistakeCount = [...mistakeLocations].filter((location) =>
+  const penalizedLocations = new Set(mistakeLocations);
+  if (sessionModeRef.current.startsWith("tasmi-")) {
+    for (const loc of hintedWordLocations) {
+      penalizedLocations.add(loc);
+    }
+  }
+  const hasRecitationEvidence =
+    observedWordLocations.size > 0 ||
+    mistakeLocations.size > 0 ||
+    (hasFinishedSession && penalizedLocations.size > 0);
+  const observedPenalizedCount = [...penalizedLocations].filter((location) =>
     observedWordLocations.has(location),
   ).length;
-  const unobservedMistakeCount = [...mistakeLocations].filter(
+  const unobservedPenalizedCount = [...penalizedLocations].filter(
     (location) => !observedWordLocations.has(location),
   ).length;
-  const accuracyTotal = observedWordLocations.size + unobservedMistakeCount;
+  const accuracyTotal = observedWordLocations.size + unobservedPenalizedCount;
   const accuracyPercent =
-    accuracyTotal > 0
+    hasRecitationEvidence && accuracyTotal > 0
       ? Math.round(
-        (Math.max(0, observedWordLocations.size - observedMistakeCount) / accuracyTotal) * 100,
+        (Math.max(0, observedWordLocations.size - observedPenalizedCount) / accuracyTotal) * 100,
       )
       : null;
 
@@ -1367,12 +2071,21 @@ export function useTilawaSession(tier: TierName) {
     confirmedCount,
     recitedCount: recitedAyahs.size,
     recitedAyahLocations: recitedAyahs,
+    recitedSurahs,
+    autoPhase,
+    autoLockedSurah,
+    pendingSurahSwitch,
+    confirmSurahSwitch,
+    dismissSurahSwitch,
+    unlockAutoSurah,
     revealedWordLocations,
+    furthestRecitedWord,
     hintedWordLocations,
     observedWordLocations,
     hintsUsedCount,
     hintedWordsCount: hintedWordLocations.size,
     hasFinishedSession,
+    endedByInactivity,
     canHint,
     accuracyPercent,
     elapsedMs,
@@ -1386,6 +2099,7 @@ export function useTilawaSession(tier: TierName) {
     resetTasmiState,
     hintNextWord,
     revealHintWord,
+    revealHintLocations,
     preload,
   };
 }

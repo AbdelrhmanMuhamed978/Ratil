@@ -1,26 +1,34 @@
 import type { CheckerState, ErrorClass } from "@tilawa/core";
 
 export const ERROR_LABELS: Record<string, string> = {
-  wrong_word: "كلمة خاطئة",
+  wrong_word: "استبدال كلمة",
   omitted_word: "كلمة ساقطة",
-  added_word: "كلمة زائدة",
-  skipped_passage: "مقطع متجاوز",
-  out_of_passage: "موضع خارج المقطع",
+  added_word: "كلمة زائدة / تكرار",
+  skipped_passage: "تجاوز في الترتيب",
+  out_of_passage: "خارج المقطع المحدد",
+};
+
+export const ERROR_DESCRIPTIONS: Record<string, string> = {
+  wrong_word: "قُرئت كلمة مختلفة عن الكلمة المثبتة في المصحف.",
+  omitted_word: "تم تجاوز هذه الكلمة دون قراءتها.",
+  added_word: "رُصدت كلمة مضافة أو مكررة في هذا الموضع.",
+  skipped_passage: "انتقلت التلاوة للأمام مع تجاوز جزء من الآيات.",
+  out_of_passage: "خرجت التلاوة عن نطاق السورة أو الآيات المحددة.",
 };
 
 export const CHECKER_STATE_LABELS: Record<CheckerState, string> = {
-  suspected: "قيد التأكد",
-  confirmed: "مؤكد",
+  suspected: "غير متأكد",
+  confirmed: "خطأ مؤكد",
   resolved: "تصحيح ذاتي",
   uncertain: "غير واضح",
 };
 
 export const TRACKER_STATE_LABELS: Record<string, string> = {
-  idle: "جاهز",
-  acquiring: "يبحث عن الموضع",
+  idle: "جاهز للتلاوة",
+  acquiring: "يتعرّف على الموضع",
   locked: "يتابع التلاوة",
-  ambiguous: "موضع محتمل",
-  lost: "فقد الموضع",
+  ambiguous: "موضع غير مؤكد",
+  lost: "بانتظار صوت واضح",
 };
 
 export const CLASS_TONES: Record<string, string> = {
@@ -45,6 +53,10 @@ export function isHifzError(errorClass: string): boolean {
 
 export function errorLabel(errorClass: ErrorClass | string): string {
   return ERROR_LABELS[errorClass] ?? errorClass;
+}
+
+export function errorDescription(errorClass: ErrorClass | string): string {
+  return ERROR_DESCRIPTIONS[errorClass] ?? "موضع يحتاج إلى مراجعة.";
 }
 
 export function formatDuration(ms: number): string {

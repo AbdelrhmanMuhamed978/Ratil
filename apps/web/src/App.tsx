@@ -1,25 +1,45 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { ControlPanel } from "./components/ControlPanel";
+import {
+  AppearancePanel,
+  DEFAULT_READING_COLOR,
+  type LightThemeEdition,
+} from "./components/AppearancePanel";
+import { ControlPanel, type SessionSubMode } from "./components/ControlPanel";
+import { ErrorCorrectionPopover } from "./components/ErrorCorrectionPopover";
 import { FirstRunDialog } from "./components/FirstRunDialog";
+import Loader from "./components/kokonutui/loader";
+import {
+  AnimatedThemeToggler,
+  runThemeViewTransition,
+} from "./components/ui/animated-theme-toggler";
+import MetallicPaint from "./components/ui/MetallicPaint";
+import { NavigationDrawer, type NavigationTab } from "./components/NavigationDrawer";
 import { OfflineSetupDialog } from "./components/OfflineSetupDialog";
+import { RecitationBar } from "./components/RecitationBar";
 import { SessionHistoryPanel } from "./components/SessionHistoryPanel";
 import { MistakesPanel } from "./components/MistakesPanel";
 import { MushafPage } from "./components/MushafPage";
 import { TajweedPanel } from "./components/TajweedPanel";
 import { PwaInstallButton } from "./components/PwaInstallButton";
 import {
+  AlertIcon,
+  BookmarkFilledIcon,
+  BookmarkIcon,
+  BookOpenIcon,
   ChevronLeftIcon,
   ChevronRightIcon,
-  LoaderIcon,
-  MicIcon,
-  MoonIcon,
-  PauseIcon,
-  PlayIcon,
-  SunIcon,
+  CloseIcon,
+  HistoryIcon,
+  MaximizeIcon,
+  MinimizeIcon,
+  SearchIcon,
+  SettingsIcon,
 } from "./components/Icons";
 import { useQuranData } from "./hooks/useQuranData";
+import { useMushafLayout } from "./hooks/useMushafLayout";
 import {
   useTilawaSession,
+  type AutoSurahInfo,
   type DisplayMistake,
   type DisplayTajweedEvent,
   type Passage,
@@ -28,6 +48,7 @@ import {
   type TierName,
 } from "./hooks/useTilawaSession";
 import {
+  ayahLocation,
   buildGuidedChunks,
   clampPage,
   formatArabicDigits,
@@ -38,6 +59,23 @@ import {
 } from "./lib/quran";
 import { TRACKER_STATE_LABELS, formatDuration } from "./lib/format";
 import {
+  downloadAllQcfFonts,
+  getCachedQcfFontCount,
+  requestPersistentStorage,
+  TOTAL_QCF_PAGES,
+  type FontPackProgress,
+} from "./lib/qcfFontLoader";
+import {
+  bookmarkIdForAyah,
+  bookmarkIdForPage,
+  readBookmarks,
+  readLastPosition,
+  writeBookmarks,
+  writeLastPosition,
+  type LastReadingPosition,
+  type QuranBookmark,
+} from "./lib/bookmarks";
+import {
   appendSessionHistory,
   clearSessionHistory,
   readSessionHistory,
@@ -45,18 +83,26 @@ import {
   type SessionHistoryDetail,
   type SessionHistoryEntry,
 } from "./lib/sessionHistory";
+import {
+  clearTrackProgress,
+  readSurahProgress,
+  recordSurahAyahProgress,
+  writeSurahProgress,
+  type ProgressTrack,
+  type SurahProgressStore,
+} from "./lib/surahProgress";
 
 type Mode = "memorization" | "tasmi" | "guided";
-type TasmiSubMode = "free" | "specific";
 type GuidedStep = "study" | "review" | "recall" | "cumulative" | "complete";
 type GuidedInstructionStep = Exclude<GuidedStep, "complete">;
 type GuidedAttemptKind = "study" | "recall" | "cumulative";
 type GuidedReviewTarget = Exclude<GuidedAttemptKind, "study">;
 type Theme = "light" | "dark";
-type SidebarTab = "session" | "history";
+type SidebarTab = "session" | "mistakes" | "history";
 interface AppPreferences {
   mode: Mode;
-  tasmiSubMode: TasmiSubMode;
+  readingSubMode: SessionSubMode;
+  tasmiSubMode: SessionSubMode;
   specificRangeEnabled: boolean;
   surahNumber: number;
   fromAyah: number;
@@ -65,8 +111,19 @@ interface AppPreferences {
   autoFollow: boolean;
   tier: TierName;
   theme: Theme;
+  lightTheme: LightThemeEdition;
+  readingColor: string;
+  highlightPastWords: boolean;
+  downloadFontsOnStart: boolean;
   guidedCleanAttemptsRequired: number;
   tajweedEnabled: boolean;
+  hideSkipCards: boolean;
+  hideWrongWordCards: boolean;
+  hideAddedWordCards: boolean;
+  hideSessionSummary: boolean;
+  hideStageFooter: boolean;
+  scrollTracking: boolean;
+  promptOnReadingSurahSwitch: boolean;
 }
 
 interface HistoryStartDraft {
@@ -91,8 +148,10 @@ interface GuidedHistoryGroup {
 const GUIDED_READ_REPETITIONS = 3;
 const GUIDED_INTRO_STORAGE_KEY = "ratil.guided-intro-seen.v1";
 const APP_PREFERENCES_STORAGE_KEY = "ratil.preferences.v1";
-const FIRST_RUN_STORAGE_KEY = "ratil.first-run-complete.v1";
+const FIRST_RUN_STORAGE_KEY = "ratil.first-run-complete.v2";
 const EMPTY_TAJWEED = new Map<string, DisplayTajweedEvent>();
+const IS_ELECTRON_DESKTOP =
+  typeof navigator !== "undefined" && /\bElectron\b/i.test(navigator.userAgent);
 
 function readFirstRunComplete(): boolean {
   try {
@@ -114,7 +173,8 @@ function saveFirstRunComplete(): void {
 function readAppPreferences(): AppPreferences {
   const defaults: AppPreferences = {
     mode: "memorization",
-    tasmiSubMode: "free",
+    readingSubMode: "auto",
+    tasmiSubMode: "auto",
     specificRangeEnabled: false,
     surahNumber: 1,
     fromAyah: 1,
@@ -123,8 +183,19 @@ function readAppPreferences(): AppPreferences {
     autoFollow: false,
     tier: "lite",
     theme: "light",
+    lightTheme: "classic",
+    readingColor: DEFAULT_READING_COLOR,
+    highlightPastWords: false,
+    downloadFontsOnStart: true,
     guidedCleanAttemptsRequired: 2,
     tajweedEnabled: false,
+    hideSkipCards: false,
+    hideWrongWordCards: false,
+    hideAddedWordCards: false,
+    hideSessionSummary: false,
+    hideStageFooter: false,
+    scrollTracking: true,
+    promptOnReadingSurahSwitch: true,
   };
   try {
     const stored = window.localStorage.getItem(APP_PREFERENCES_STORAGE_KEY);
@@ -149,8 +220,16 @@ function readAppPreferences(): AppPreferences {
         saved.mode === "memorization" || saved.mode === "tasmi" || saved.mode === "guided"
           ? saved.mode
           : defaults.mode,
+      readingSubMode:
+        saved.readingSubMode === "auto" ||
+          saved.readingSubMode === "free" ||
+          saved.readingSubMode === "specific"
+          ? saved.readingSubMode
+          : defaults.readingSubMode,
       tasmiSubMode:
-        saved.tasmiSubMode === "free" || saved.tasmiSubMode === "specific"
+        saved.tasmiSubMode === "auto" ||
+          saved.tasmiSubMode === "free" ||
+          saved.tasmiSubMode === "specific"
           ? saved.tasmiSubMode
           : defaults.tasmiSubMode,
       specificRangeEnabled:
@@ -164,6 +243,25 @@ function readAppPreferences(): AppPreferences {
       autoFollow: typeof saved.autoFollow === "boolean" ? saved.autoFollow : defaults.autoFollow,
       tier: saved.tier === "full" || saved.tier === "lite" ? saved.tier : defaults.tier,
       theme: saved.theme === "dark" || saved.theme === "light" ? saved.theme : defaults.theme,
+      lightTheme:
+        saved.lightTheme === "green" ||
+          saved.lightTheme === "blue" ||
+          saved.lightTheme === "red" ||
+          saved.lightTheme === "classic"
+          ? saved.lightTheme
+          : defaults.lightTheme,
+      readingColor:
+        typeof saved.readingColor === "string" && /^#[0-9a-f]{6}$/i.test(saved.readingColor)
+          ? saved.readingColor
+          : defaults.readingColor,
+      highlightPastWords:
+        typeof saved.highlightPastWords === "boolean"
+          ? saved.highlightPastWords
+          : defaults.highlightPastWords,
+      downloadFontsOnStart:
+        typeof saved.downloadFontsOnStart === "boolean"
+          ? saved.downloadFontsOnStart
+          : defaults.downloadFontsOnStart,
       guidedCleanAttemptsRequired:
         typeof saved.guidedCleanAttemptsRequired === "number" &&
           [1, 2, 3].includes(saved.guidedCleanAttemptsRequired)
@@ -173,6 +271,34 @@ function readAppPreferences(): AppPreferences {
         typeof saved.tajweedEnabled === "boolean"
           ? saved.tajweedEnabled
           : defaults.tajweedEnabled,
+      hideSkipCards:
+        typeof saved.hideSkipCards === "boolean"
+          ? saved.hideSkipCards
+          : defaults.hideSkipCards,
+      hideWrongWordCards:
+        typeof saved.hideWrongWordCards === "boolean"
+          ? saved.hideWrongWordCards
+          : defaults.hideWrongWordCards,
+      hideAddedWordCards:
+        typeof saved.hideAddedWordCards === "boolean"
+          ? saved.hideAddedWordCards
+          : defaults.hideAddedWordCards,
+      hideSessionSummary:
+        typeof saved.hideSessionSummary === "boolean"
+          ? saved.hideSessionSummary
+          : defaults.hideSessionSummary,
+      hideStageFooter:
+        typeof saved.hideStageFooter === "boolean"
+          ? saved.hideStageFooter
+          : defaults.hideStageFooter,
+      scrollTracking:
+        typeof saved.scrollTracking === "boolean"
+          ? saved.scrollTracking
+          : defaults.scrollTracking,
+      promptOnReadingSurahSwitch:
+        typeof saved.promptOnReadingSurahSwitch === "boolean"
+          ? saved.promptOnReadingSurahSwitch
+          : defaults.promptOnReadingSurahSwitch,
     };
   } catch (reason) {
     console.warn("تعذر استعادة تفضيلات الجلسة المحفوظة.", reason);
@@ -233,27 +359,93 @@ function groupMistakesBySurah(mistakes: DisplayMistake[]): Passage[] {
     }));
 }
 
+function parseArabicOrLatinPage(raw: string): number | null {
+  const normalized = raw
+    .replace(/[٠-٩]/g, (ch) => String(ch.charCodeAt(0) - 0x0660))
+    .replace(/[۰-۹]/g, (ch) => String(ch.charCodeAt(0) - 0x06f0))
+    .replace(/[^0-9]/g, "");
+  if (!normalized) return null;
+  const parsed = Number.parseInt(normalized, 10);
+  return Number.isFinite(parsed) ? parsed : null;
+}
+
 function isPassageSkip(errorClass: string): boolean {
   return errorClass === "omitted_word" || errorClass === "skipped_passage";
 }
 
 export default function App() {
   const { data, index, error: dataError, loading: dataLoading } = useQuranData();
+  const {
+    layout: mushafLayout,
+    wordMap,
+    error: layoutError,
+    loading: layoutLoading,
+  } = useMushafLayout();
   const [initialPreferences] = useState(readAppPreferences);
   const [mode, setMode] = useState<Mode>(initialPreferences.mode);
-  const [tasmiSubMode, setTasmiSubMode] = useState<TasmiSubMode>(initialPreferences.tasmiSubMode);
+  const [readingSubMode, setReadingSubMode] = useState<SessionSubMode>(
+    initialPreferences.readingSubMode,
+  );
+  const [tasmiSubMode, setTasmiSubMode] = useState<SessionSubMode>(
+    initialPreferences.tasmiSubMode,
+  );
   const [specificRangeEnabled, setSpecificRangeEnabled] = useState(initialPreferences.specificRangeEnabled);
   const [surahNumber, setSurahNumber] = useState(initialPreferences.surahNumber);
   const [fromAyah, setFromAyah] = useState(initialPreferences.fromAyah);
   const [toAyah, setToAyah] = useState(initialPreferences.toAyah);
   const [page, setPage] = useState(initialPreferences.page);
+  const [pageInputDraft, setPageInputDraft] = useState<string | null>(null);
   const [autoFollow, setAutoFollow] = useState(initialPreferences.autoFollow);
   const [tier, setTier] = useState<TierName>(initialPreferences.tier);
   const [theme, setTheme] = useState<Theme>(initialPreferences.theme);
+  const [lightTheme, setLightTheme] = useState<LightThemeEdition>(initialPreferences.lightTheme);
+  const [readingColor, setReadingColor] = useState<string>(initialPreferences.readingColor);
+  const [highlightPastWords, setHighlightPastWords] = useState<boolean>(
+    initialPreferences.highlightPastWords,
+  );
+  const [downloadFontsOnStart, setDownloadFontsOnStart] = useState<boolean>(
+    initialPreferences.downloadFontsOnStart,
+  );
+  const [cachedFontCount, setCachedFontCount] = useState<number>(0);
+  const [fontCacheChecked, setFontCacheChecked] = useState<boolean>(false);
+  const [fontPackDownloading, setFontPackDownloading] = useState<boolean>(false);
+  const [fontPackProgress, setFontPackProgress] = useState<FontPackProgress | null>(null);
+  const fontPackRunningRef = useRef(false);
   const [tajweedEnabled, setTajweedEnabled] = useState(initialPreferences.tajweedEnabled);
+  const [hideSkipCards, setHideSkipCards] = useState(initialPreferences.hideSkipCards);
+  const [hideWrongWordCards, setHideWrongWordCards] = useState(
+    initialPreferences.hideWrongWordCards,
+  );
+  const [hideAddedWordCards, setHideAddedWordCards] = useState(
+    initialPreferences.hideAddedWordCards,
+  );
+  const [hideSessionSummary, setHideSessionSummary] = useState(
+    initialPreferences.hideSessionSummary,
+  );
+  const [hideStageFooter, setHideStageFooter] = useState(
+    initialPreferences.hideStageFooter,
+  );
+  const [scrollTracking, setScrollTracking] = useState(
+    initialPreferences.scrollTracking,
+  );
+  const [promptOnReadingSurahSwitch, setPromptOnReadingSurahSwitch] = useState(
+    initialPreferences.promptOnReadingSurahSwitch,
+  );
   const [tasmiReviewVisible, setTasmiReviewVisible] = useState(false);
   const [retryQueue, setRetryQueue] = useState<Passage[]>([]);
   const [sidebarTab, setSidebarTab] = useState<SidebarTab>("session");
+  const [navDrawerOpen, setNavDrawerOpen] = useState(false);
+  const [navDrawerTab, setNavDrawerTab] = useState<NavigationTab>("surahs");
+  const [sessionDrawerOpen, setSessionDrawerOpen] = useState(false);
+  const [bookmarks, setBookmarks] = useState<QuranBookmark[]>(readBookmarks);
+  const [surahProgress, setSurahProgress] = useState<SurahProgressStore>(readSurahProgress);
+  const [lastPosition, setLastPosition] = useState<LastReadingPosition | null>(readLastPosition);
+  const [focusedAyah, setFocusedAyah] = useState<{ surah: number; ayah: number } | null>(null);
+  const [selectedMistake, setSelectedMistake] = useState<DisplayMistake | null>(null);
+  const [isFullscreen, setIsFullscreen] = useState(false);
+  const [bookmarkToast, setBookmarkToast] = useState<string | null>(null);
+  const [inactivityToast, setInactivityToast] = useState<string | null>(null);
+  const seenMistakeIdsRef = useRef(new Set<string>());
   const [historyEntries, setHistoryEntries] = useState(readSessionHistory);
   const [historyError, setHistoryError] = useState<string | null>(null);
   const [firstRunOpen, setFirstRunOpen] = useState(() => !readFirstRunComplete());
@@ -283,8 +475,9 @@ export default function App() {
   const [offlineReady, setOfflineReady] = useState(
     () =>
       typeof navigator !== "undefined" &&
-      "serviceWorker" in navigator &&
-      navigator.serviceWorker.controller !== null,
+      (/\bElectron\b/i.test(navigator.userAgent) ||
+        ("serviceWorker" in navigator &&
+          navigator.serviceWorker.controller !== null)),
   );
   const summaryDialogRef = useRef<HTMLDialogElement>(null);
   const guidedStepDialogRef = useRef<HTMLDialogElement>(null);
@@ -293,13 +486,67 @@ export default function App() {
   const guidedShownStepsRef = useRef(new Set<GuidedInstructionStep>());
   const alertedSkipIdsRef = useRef(new Set<string>());
   const stageRef = useRef<HTMLElement>(null);
+  const previousPageRef = useRef<number>(page);
+  const skipNextPageTopScrollRef = useRef(false);
+  const lastTrackedLineKeyRef = useRef<string | null>(null);
+  const manualScrollPauseUntilRef = useRef<number>(0);
+  const programmaticScrollUntilRef = useRef<number>(0);
+  const scrollAnimRafRef = useRef<number | null>(null);
+
+  const cancelSmoothScroll = useCallback(() => {
+    if (scrollAnimRafRef.current !== null) {
+      window.cancelAnimationFrame(scrollAnimRafRef.current);
+      scrollAnimRafRef.current = null;
+    }
+  }, []);
+
+  const smoothScrollToY = useCallback(
+    (targetY: number, minMs = 850, maxMs = 1450, msPerPx = 4.5) => {
+      cancelSmoothScroll();
+      const maxScroll = Math.max(0, document.documentElement.scrollHeight - window.innerHeight);
+      const clampedTarget = Math.max(0, Math.min(maxScroll, targetY));
+      const startY = window.scrollY;
+      const distance = clampedTarget - startY;
+      if (Math.abs(distance) <= 4) return;
+
+      if (window.matchMedia("(prefers-reduced-motion: reduce)").matches) {
+        programmaticScrollUntilRef.current = Date.now() + 250;
+        window.scrollTo(0, clampedTarget);
+        return;
+      }
+
+      const duration = Math.min(maxMs, Math.max(minMs, minMs * 0.8 + Math.abs(distance) * msPerPx));
+      const startTime = performance.now();
+
+      const step = (now: number) => {
+        const elapsed = now - startTime;
+        const progress = Math.min(1, elapsed / duration);
+        // Velvety sine ease-in-out for calm, jitter-free Quran reading motion
+        const eased = -(Math.cos(Math.PI * progress) - 1) / 2;
+        programmaticScrollUntilRef.current = Date.now() + 220;
+        window.scrollTo(0, startY + distance * eased);
+
+        if (progress < 1) {
+          scrollAnimRafRef.current = window.requestAnimationFrame(step);
+        } else {
+          scrollAnimRafRef.current = null;
+        }
+      };
+
+      programmaticScrollUntilRef.current = Date.now() + 220;
+      scrollAnimRafRef.current = window.requestAnimationFrame(step);
+    },
+    [cancelSmoothScroll],
+  );
+
+  useEffect(() => cancelSmoothScroll, [cancelSmoothScroll]);
   const guidedAutoStopRef = useRef(false);
   const guidedAttemptProcessedRef = useRef(false);
   const guidedAttemptKindRef = useRef<GuidedAttemptKind>("recall");
   const historyStartDraftRef = useRef<HistoryStartDraft | null>(null);
   const guidedHistoryGroupRef = useRef<GuidedHistoryGroup | null>(null);
 
-  const session = useTilawaSession(tier);
+  const session = useTilawaSession(tier, { promptOnReadingSurahSwitch });
   const sessionErrorMessage = session.offlineSetupRequired
     ? "تعذر تجهيز نموذج التلاوة. تحقق من اتصال الإنترنت ثم أعد المحاولة؛ يلزم الاتصال مرة واحدة فقط لحفظ النموذج للاستخدام دون إنترنت."
     : session.error;
@@ -322,6 +569,83 @@ export default function App() {
       window.removeEventListener("offline", updateConnection);
     };
   }, []);
+
+  // Check cached QCF V2 page font count on mount (web only; Electron serves directly from disk)
+  useEffect(() => {
+    if (IS_ELECTRON_DESKTOP) {
+      setCachedFontCount(TOTAL_QCF_PAGES);
+      setFontCacheChecked(true);
+      return;
+    }
+    let cancelled = false;
+    void getCachedQcfFontCount(mushafLayout?.fontBaseUrl).then((count) => {
+      if (!cancelled) {
+        setCachedFontCount(count);
+        setFontCacheChecked(true);
+      }
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [mushafLayout?.fontBaseUrl]);
+
+  const startFontPackDownload = useCallback(async () => {
+    if (IS_ELECTRON_DESKTOP || fontPackRunningRef.current) return;
+    fontPackRunningRef.current = true;
+    setFontPackDownloading(true);
+    void requestPersistentStorage();
+    try {
+      const result = await downloadAllQcfFonts({
+        fontBaseUrl: mushafLayout?.fontBaseUrl,
+        onProgress: (progress) => {
+          setFontPackProgress(progress);
+          setCachedFontCount(progress.completed);
+        },
+      });
+      setCachedFontCount(result.completed);
+    } finally {
+      fontPackRunningRef.current = false;
+      setFontPackDownloading(false);
+    }
+  }, [mushafLayout?.fontBaseUrl]);
+
+  // Auto-cache bundled local fonts on startup in web mode once cache check has finished
+  useEffect(() => {
+    if (
+      IS_ELECTRON_DESKTOP ||
+      firstRunOpen ||
+      !fontCacheChecked ||
+      !downloadFontsOnStart ||
+      !mushafLayout ||
+      fontPackRunningRef.current ||
+      cachedFontCount >= TOTAL_QCF_PAGES
+    ) {
+      return;
+    }
+    void startFontPackDownload();
+  }, [
+    cachedFontCount,
+    downloadFontsOnStart,
+    firstRunOpen,
+    fontCacheChecked,
+    mushafLayout,
+    startFontPackDownload,
+  ]);
+
+  const handleFirstRunSetup = useCallback(async () => {
+    void requestPersistentStorage();
+    if (!session.modelCached) {
+      await session.preload();
+    }
+    if (!IS_ELECTRON_DESKTOP && downloadFontsOnStart && cachedFontCount < TOTAL_QCF_PAGES) {
+      await startFontPackDownload();
+    }
+  }, [
+    cachedFontCount,
+    downloadFontsOnStart,
+    session,
+    startFontPackDownload,
+  ]);
 
   useEffect(() => {
     if (session.offlineSetupRequired && !firstRunOpen) {
@@ -417,11 +741,19 @@ export default function App() {
       return;
     }
 
+    const resolvedHistorySurah =
+      draft.passage?.surah ??
+      (session.recitedSurahs.length === 1
+        ? session.recitedSurahs[0]
+        : session.recitedSurahs.length > 1
+          ? null
+          : session.observedWord?.surah ?? null);
+
     const entry: SessionHistoryEntry = {
       id: `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
       completedAt: new Date().toISOString(),
       activity: draft.activity,
-      surah: draft.passage?.surah ?? session.observedWord?.surah ?? null,
+      surah: resolvedHistorySurah,
       fromAyah: draft.passage?.fromAyah ?? null,
       toAyah: draft.passage?.toAyah ?? null,
       tier: draft.tier,
@@ -441,6 +773,7 @@ export default function App() {
     session.phase,
     session.recitedAyahLocations,
     session.recitedCount,
+    session.recitedSurahs,
   ]);
 
   useEffect(() => {
@@ -463,6 +796,7 @@ export default function App() {
     ) {
       return;
     }
+    programmaticScrollUntilRef.current = Date.now() + 750;
     stageRef.current?.scrollIntoView({
       behavior: window.matchMedia("(prefers-reduced-motion: reduce)").matches
         ? "auto"
@@ -471,7 +805,62 @@ export default function App() {
     });
   }, [session.phase]);
 
+  // Always start a newly turned page from the top when the viewport is scrolled down.
   useEffect(() => {
+    setPageInputDraft(null);
+    if (previousPageRef.current === page) return;
+    previousPageRef.current = page;
+    lastTrackedLineKeyRef.current = null;
+    if (skipNextPageTopScrollRef.current) {
+      skipNextPageTopScrollRef.current = false;
+      return;
+    }
+    if (window.scrollY > 4) {
+      smoothScrollToY(0, 620, 1050, 1.1);
+    }
+  }, [page, smoothScrollToY]);
+
+  // Detect manual user scrolling during an active session to pause line-tracking briefly (~4s).
+  useEffect(() => {
+    if (!scrollTracking || session.phase !== "listening") return;
+    const pauseTrackingBriefly = () => {
+      cancelSmoothScroll();
+      manualScrollPauseUntilRef.current = Date.now() + 4000;
+    };
+    const handleScroll = () => {
+      if (Date.now() > programmaticScrollUntilRef.current) {
+        pauseTrackingBriefly();
+      }
+    };
+    const handleKeyScroll = (event: KeyboardEvent) => {
+      if (
+        event.key === "ArrowUp" ||
+        event.key === "ArrowDown" ||
+        event.key === "PageUp" ||
+        event.key === "PageDown" ||
+        event.key === "Home" ||
+        event.key === "End"
+      ) {
+        pauseTrackingBriefly();
+      }
+    };
+    window.addEventListener("wheel", pauseTrackingBriefly, { passive: true });
+    window.addEventListener("touchmove", pauseTrackingBriefly, { passive: true });
+    window.addEventListener("scroll", handleScroll, { passive: true });
+    window.addEventListener("keydown", handleKeyScroll, { passive: true });
+    return () => {
+      window.removeEventListener("wheel", pauseTrackingBriefly);
+      window.removeEventListener("touchmove", pauseTrackingBriefly);
+      window.removeEventListener("scroll", handleScroll);
+      window.removeEventListener("keydown", handleKeyScroll);
+    };
+  }, [cancelSmoothScroll, scrollTracking, session.phase]);
+
+  useEffect(() => {
+    if (hideSkipCards) {
+      if (skipWarning) setSkipWarning(null);
+      return;
+    }
     if (
       firstRunOpen ||
       (session.phase !== "listening" &&
@@ -498,6 +887,7 @@ export default function App() {
     alertedSkipIdsRef.current.add(skippedMistake.id);
     setSkipWarning(skippedMistake);
   }, [
+    hideSkipCards,
     session.hasFinishedSession,
     session.skipWarnings,
     session.phase,
@@ -521,7 +911,13 @@ export default function App() {
 
   useEffect(() => {
     document.documentElement.dataset.theme = theme;
-  }, [theme]);
+    document.documentElement.dataset.lightTheme = lightTheme;
+  }, [lightTheme, theme]);
+
+  useEffect(() => {
+    document.documentElement.style.setProperty("--reading-color", readingColor);
+    document.documentElement.dataset.highlightPastWords = highlightPastWords ? "true" : "false";
+  }, [highlightPastWords, readingColor]);
 
   useEffect(() => {
     try {
@@ -529,6 +925,7 @@ export default function App() {
         APP_PREFERENCES_STORAGE_KEY,
         JSON.stringify({
           mode,
+          readingSubMode,
           tasmiSubMode,
           specificRangeEnabled,
           surahNumber,
@@ -538,8 +935,19 @@ export default function App() {
           autoFollow,
           tier,
           theme,
+          lightTheme,
+          readingColor,
+          highlightPastWords,
+          downloadFontsOnStart,
           guidedCleanAttemptsRequired,
           tajweedEnabled,
+          hideSkipCards,
+          hideWrongWordCards,
+          hideAddedWordCards,
+          hideSessionSummary,
+          hideStageFooter,
+          scrollTracking,
+          promptOnReadingSurahSwitch,
         } satisfies AppPreferences),
       );
     } catch (reason) {
@@ -547,15 +955,27 @@ export default function App() {
     }
   }, [
     autoFollow,
+    downloadFontsOnStart,
     fromAyah,
     guidedCleanAttemptsRequired,
+    hideSessionSummary,
+    hideSkipCards,
+    hideWrongWordCards,
+    hideAddedWordCards,
+    hideStageFooter,
+    scrollTracking,
+    promptOnReadingSurahSwitch,
     mode,
     page,
+    readingColor,
+    highlightPastWords,
+    readingSubMode,
     specificRangeEnabled,
     surahNumber,
     tajweedEnabled,
     tasmiSubMode,
     theme,
+    lightTheme,
     tier,
     toAyah,
   ]);
@@ -571,8 +991,17 @@ export default function App() {
     [data, surahNumber],
   );
   const maxAyah = currentSurah?.ayahs.length ?? 7;
+  const isAutoMode =
+    (mode === "memorization" && readingSubMode === "auto") ||
+    (mode === "tasmi" && tasmiSubMode === "auto");
   const selectedPassage = useMemo<Passage | null>(() => {
-    if (!currentSurah || (mode === "tasmi" && tasmiSubMode === "free")) return null;
+    if (
+      !currentSurah ||
+      (mode === "memorization" && readingSubMode !== "specific") ||
+      (mode === "tasmi" && tasmiSubMode !== "specific")
+    ) {
+      return null;
+    }
     if (mode === "tasmi" && !specificRangeEnabled) {
       return { surah: currentSurah.number, fromAyah: 1, toAyah: currentSurah.ayahs.length };
     }
@@ -581,7 +1010,7 @@ export default function App() {
       fromAyah: Math.min(fromAyah, toAyah),
       toAyah: Math.max(fromAyah, toAyah),
     };
-  }, [currentSurah, fromAyah, mode, specificRangeEnabled, tasmiSubMode, toAyah]);
+  }, [currentSurah, fromAyah, mode, readingSubMode, specificRangeEnabled, tasmiSubMode, toAyah]);
   const specificPassageWordLocations = useMemo(
     () =>
       data && mode === "tasmi" && tasmiSubMode === "specific" && selectedPassage
@@ -591,9 +1020,9 @@ export default function App() {
   );
   const tajweedEnabledForMode =
     tajweedEnabled &&
-    (mode === "memorization" ||
-      (mode === "tasmi" && tasmiSubMode === "specific") ||
-      mode === "guided");
+    (mode === "guided" ||
+      (mode === "memorization" && readingSubMode !== "free") ||
+      (mode === "tasmi" && tasmiSubMode !== "free"));
   const guidedChunks = useMemo(
     () =>
       data && mode === "guided" && selectedPassage
@@ -641,7 +1070,7 @@ export default function App() {
         guidedStep === "cumulative")
       ? guidedDisplayedPassage
       : null;
-  const selectionKey = `${mode}:${tasmiSubMode}:${specificRangeEnabled}:${surahNumber}:${fromAyah}:${toAyah}`;
+  const selectionKey = `${mode}:${readingSubMode}:${tasmiSubMode}:${specificRangeEnabled}:${surahNumber}:${fromAyah}:${toAyah}`;
   const previousSelectionRef = useRef(selectionKey);
 
   useEffect(() => {
@@ -673,29 +1102,32 @@ export default function App() {
     const hasSkippedMistake = session.mistakes.some((mistake) =>
       isPassageSkip(mistake.errorClass),
     );
+    const blockedBySkipCard =
+      !hideSkipCards &&
+      (hasSkippedMistake || session.skipWarnings.length > 0 || Boolean(skipWarning));
     if (
+      !hideSessionSummary &&
       session.hasFinishedSession &&
       mode !== "guided" &&
-      !hasSkippedMistake &&
-      session.skipWarnings.length === 0 &&
-      !skipWarning &&
+      !blockedBySkipCard &&
       !firstRunOpen &&
       !dialog.open
     ) {
       dialog.showModal();
     }
     if (
-      (!session.hasFinishedSession ||
+      (hideSessionSummary ||
+        !session.hasFinishedSession ||
         mode === "guided" ||
-        hasSkippedMistake ||
-        session.skipWarnings.length > 0 ||
-        skipWarning ||
+        blockedBySkipCard ||
         firstRunOpen) &&
       dialog.open
     ) {
       dialog.close();
     }
   }, [
+    hideSessionSummary,
+    hideSkipCards,
     mode,
     session.hasFinishedSession,
     session.mistakes,
@@ -770,6 +1202,7 @@ export default function App() {
   );
   const tasmiCompleted =
     mode === "tasmi" &&
+    tasmiSubMode !== "auto" &&
     followWord !== null &&
     (tasmiSubMode === "free" ||
       Boolean(selectedPassage && followWord.surah === selectedPassage.surah)) &&
@@ -781,18 +1214,40 @@ export default function App() {
       (followWord.surah === selectedPassage.surah &&
         followWord.ayah >= selectedPassage.fromAyah &&
         followWord.ayah <= selectedPassage.toAyah));
+  const followWordLoc = followWord ? wordLocation(followWord) : null;
   const wordPage =
-    index && followWord && followWordInPassage
-      ? pageOfAyah(index, followWord.surah, followWord.ayah)
+    followWord && followWordInPassage
+      ? (followWordLoc ? wordMap?.byWordId.get(followWordLoc)?.page : undefined) ??
+      pageOfAyah(index, followWord.surah, followWord.ayah)
       : null;
+  const lastRenderedWordIdsOnPage = useMemo(() => {
+    if (wordPage === null || !mushafLayout) return null;
+    const layoutPage = mushafLayout.pages[wordPage - 1];
+    if (!layoutPage) return null;
+    for (let li = layoutPage.lines.length - 1; li >= 0; li -= 1) {
+      const line = layoutPage.lines[li];
+      if (line.t !== "ayah") continue;
+      for (let wi = line.w.length - 1; wi >= 0; wi -= 1) {
+        const tok = line.w[wi];
+        if (tok.e) continue;
+        if (tok.l && tok.l.length > 0) return tok.l;
+        return [`${tok.s}:${tok.a}:${tok.i}`];
+      }
+    }
+    return null;
+  }, [mushafLayout, wordPage]);
   const finalAyahOnPage =
     wordPage === null ? undefined : index?.pageAyahs.get(wordPage)?.at(-1);
-  const finishedPage =
+  const finishedPage = Boolean(
     followWord &&
-    finalAyahOnPage &&
-    followWord.surah === finalAyahOnPage.surah.number &&
-    followWord.ayah === finalAyahOnPage.ayah.number &&
-    followWord.word >= finalAyahOnPage.ayah.words.length;
+    followWordLoc &&
+    (lastRenderedWordIdsOnPage
+      ? lastRenderedWordIdsOnPage.includes(followWordLoc)
+      : finalAyahOnPage &&
+      followWord.surah === finalAyahOnPage.surah.number &&
+      followWord.ayah === finalAyahOnPage.ayah.number &&
+      followWord.word >= finalAyahOnPage.ayah.words.length),
+  );
   const followPage =
     wordPage === null
       ? null
@@ -831,6 +1286,61 @@ export default function App() {
     const timer = window.setTimeout(() => setPage(followPage), 420);
     return () => window.clearTimeout(timer);
   }, [autoFollow, followPage, session.phase, tasmiCompleted]);
+
+  // Smoothly center the currently recited line in the visible viewport when moving to a new line.
+  useEffect(() => {
+    if (session.phase !== "listening") {
+      lastTrackedLineKeyRef.current = null;
+      return;
+    }
+    if (!scrollTracking || session.positionState !== "locked" || !observedLoc) {
+      return;
+    }
+    const mapped = wordMap?.byWordId.get(observedLoc);
+    if (mapped && mapped.page !== page) return;
+
+    const lineKey = mapped ? `${mapped.page}:${mapped.lineNumber}` : null;
+    if (lineKey && lineKey === lastTrackedLineKeyRef.current) return;
+    if (Date.now() < manualScrollPauseUntilRef.current) return;
+
+    const rafId = window.requestAnimationFrame(() => {
+      if (Date.now() < manualScrollPauseUntilRef.current) return;
+      const activeWordEl = document.querySelector<HTMLElement>(".mushaf-page .q-word.is-observed");
+      const lineEl =
+        activeWordEl?.closest<HTMLElement>(".mushaf-line") ??
+        (mapped
+          ? document.querySelector<HTMLElement>(
+            `.mushaf-lines-grid[data-page="${page}"] .mushaf-line[data-line="${mapped.lineNumber}"]`,
+          )
+          : null);
+      if (!lineEl) return;
+
+      const resolvedKey = lineKey ?? `${page}:${lineEl.dataset.line ?? ""}`;
+      if (resolvedKey === lastTrackedLineKeyRef.current) return;
+      lastTrackedLineKeyRef.current = resolvedKey;
+
+      const topbarHeight =
+        document.querySelector<HTMLElement>(".topbar")?.getBoundingClientRect().height ?? 60;
+      const recBarRect =
+        document.querySelector<HTMLElement>(".recitation-bar-wrap")?.getBoundingClientRect();
+      const visibleTop = topbarHeight;
+      const visibleBottom = recBarRect ? recBarRect.top : window.innerHeight;
+      const visibleCenter = visibleTop + Math.max(0, visibleBottom - visibleTop) / 2;
+
+      const lineRect = lineEl.getBoundingClientRect();
+      const lineCenter = lineRect.top + lineRect.height / 2;
+      const delta = lineCenter - visibleCenter;
+      if (Math.abs(delta) <= 14) return;
+
+      const maxScroll = Math.max(0, document.documentElement.scrollHeight - window.innerHeight);
+      const targetScrollY = Math.max(0, Math.min(maxScroll, window.scrollY + delta));
+      if (Math.abs(targetScrollY - window.scrollY) <= 8) return;
+
+      smoothScrollToY(targetScrollY, 900, 1500, 4.8);
+    });
+
+    return () => window.cancelAnimationFrame(rafId);
+  }, [observedLoc, page, scrollTracking, session.phase, session.positionState, smoothScrollToY, wordMap]);
 
   useEffect(() => {
     if (
@@ -1048,7 +1558,17 @@ export default function App() {
     }
   }
 
-  function handleTasmiSubModeChange(nextMode: TasmiSubMode) {
+  function handleReadingSubModeChange(nextMode: SessionSubMode) {
+    if (session.phase !== "idle") return;
+    setReadingSubMode(nextMode);
+    setAutoFollow(false);
+    if (nextMode === "specific" && index) {
+      const nextPage = pageOfAyah(index, surahNumber, fromAyah);
+      if (nextPage) setPage(nextPage);
+    }
+  }
+
+  function handleTasmiSubModeChange(nextMode: SessionSubMode) {
     if (session.phase !== "idle") return;
     setTasmiSubMode(nextMode);
     setAutoFollow(false);
@@ -1057,6 +1577,27 @@ export default function App() {
       if (nextPage) setPage(nextPage);
     }
   }
+
+  const resolveAutoSurah = useCallback(
+    (surah: number, startAyah: number): AutoSurahInfo | null => {
+      if (!data) return null;
+      const surahObj = data.surahs.find((item) => item.number === surah);
+      if (!surahObj) return null;
+      const clampedFrom = Math.max(1, Math.min(startAyah, surahObj.ayahs.length));
+      const passage: Passage = {
+        surah,
+        fromAyah: clampedFrom,
+        toAyah: surahObj.ayahs.length,
+      };
+      const lastAyah = surahObj.ayahs[surahObj.ayahs.length - 1];
+      return {
+        passage,
+        wordLocations: passageLocations(data, passage),
+        lastAyahWordCount: lastAyah?.words.length ?? 0,
+      };
+    },
+    [data],
+  );
 
   function startSessionWithHistory(
     options: StartOptions,
@@ -1081,7 +1622,10 @@ export default function App() {
     historyStartDraftRef.current = { activity, passage, tier, detailLabel };
     void session.start({
       ...options,
-      tajweed: tajweedEnabled && options.mode !== "tasmi-free",
+      tajweed:
+        tajweedEnabled &&
+        options.mode !== "tasmi-free" &&
+        options.mode !== "reading-free",
     });
   }
 
@@ -1258,6 +1802,14 @@ export default function App() {
       }
       return;
     }
+    if (mode === "tasmi" && tasmiSubMode === "auto") {
+      setAutoFollow(true);
+      startSessionWithHistory(
+        { mode: "tasmi-auto", resolveAutoSurah },
+        "tasmi",
+      );
+      return;
+    }
     if (mode === "tasmi" && tasmiSubMode === "specific" && selectedPassage) {
       setAutoFollow(true);
       const startPage = pageOfAyah(index, selectedPassage.surah, selectedPassage.fromAyah);
@@ -1274,21 +1826,34 @@ export default function App() {
       return;
     }
     setAutoFollow(true);
-    if (mode === "memorization" && selectedPassage) {
-      setFromAyah(selectedPassage.fromAyah);
-      setToAyah(selectedPassage.toAyah);
-      const startPage = pageOfAyah(index, selectedPassage.surah, selectedPassage.fromAyah);
-      if (startPage) setPage(startPage);
-      startSessionWithHistory(
-        {
-          mode: "memorization",
-          passage: selectedPassage,
-          passageWordLocations: passageLocations(data, selectedPassage),
-        },
-        "reading",
-        selectedPassage,
-      );
-      return;
+    if (mode === "memorization") {
+      if (readingSubMode === "auto") {
+        startSessionWithHistory(
+          { mode: "reading-auto", resolveAutoSurah },
+          "reading",
+        );
+        return;
+      }
+      if (readingSubMode === "free") {
+        startSessionWithHistory({ mode: "reading-free" }, "reading");
+        return;
+      }
+      if (selectedPassage) {
+        setFromAyah(selectedPassage.fromAyah);
+        setToAyah(selectedPassage.toAyah);
+        const startPage = pageOfAyah(index, selectedPassage.surah, selectedPassage.fromAyah);
+        if (startPage) setPage(startPage);
+        startSessionWithHistory(
+          {
+            mode: "memorization",
+            passage: selectedPassage,
+            passageWordLocations: passageLocations(data, selectedPassage),
+          },
+          "reading",
+          selectedPassage,
+        );
+        return;
+      }
     }
     startSessionWithHistory({ mode: "tasmi-free" }, "tasmi");
   }
@@ -1307,10 +1872,59 @@ export default function App() {
     beginSpecificSession(next);
   }
 
-  function goToPage(nextPage: number) {
-    setPage(clampPage(nextPage));
-    setAutoFollow(false);
-  }
+  const isTasmiSessionActive =
+    mode === "tasmi" && (session.phase === "listening" || session.phase === "paused");
+  const lockedTasmiSurahNumber = isTasmiSessionActive
+    ? tasmiSubMode === "auto"
+      ? session.autoLockedSurah
+      : tasmiSubMode === "specific"
+        ? selectedPassage?.surah ?? null
+        : null
+    : null;
+  const lockedTasmiPageRange = useMemo<{ min: number; max: number } | null>(() => {
+    if (lockedTasmiSurahNumber === null || !data || !index) return null;
+    const sObj = data.surahs.find((item) => item.number === lockedTasmiSurahNumber);
+    if (!sObj || sObj.ayahs.length === 0) return null;
+    const firstAyah = sObj.ayahs[0].number;
+    const lastAyah = sObj.ayahs[sObj.ayahs.length - 1].number;
+    const min =
+      wordMap?.pageByAyah.get(`${lockedTasmiSurahNumber}:${firstAyah}`) ??
+      pageOfAyah(index, lockedTasmiSurahNumber, firstAyah);
+    const max =
+      wordMap?.pageByAyah.get(`${lockedTasmiSurahNumber}:${lastAyah}`) ??
+      pageOfAyah(index, lockedTasmiSurahNumber, lastAyah);
+    if (!min || !max) return null;
+    return { min: Math.min(min, max), max: Math.max(min, max) };
+  }, [data, index, lockedTasmiSurahNumber, wordMap]);
+  const minAllowedPage = lockedTasmiPageRange?.min ?? 1;
+  const maxAllowedPage = lockedTasmiPageRange?.max ?? TOTAL_PAGES;
+  const isSurahNavigationLocked = lockedTasmiSurahNumber !== null;
+
+  const notifySurahLock = useCallback(() => {
+    setInactivityToast("أنهِ السورة الحالية أو أنهِ الجلسة للانتقال لسورة أخرى");
+  }, []);
+
+  useEffect(() => {
+    if (isSurahNavigationLocked && navDrawerOpen) {
+      setNavDrawerOpen(false);
+    }
+  }, [isSurahNavigationLocked, navDrawerOpen]);
+
+  const goToPage = useCallback(
+    (nextPage: number) => {
+      const clamped = clampPage(nextPage);
+      if (
+        lockedTasmiPageRange &&
+        (clamped < lockedTasmiPageRange.min || clamped > lockedTasmiPageRange.max)
+      ) {
+        notifySurahLock();
+        return;
+      }
+      setPage(clamped);
+      setAutoFollow(false);
+    },
+    [lockedTasmiPageRange, notifySurahLock],
+  );
 
   function closeSummaryAndReset() {
     summaryDialogRef.current?.close();
@@ -1334,28 +1948,21 @@ export default function App() {
   const detectedSurah = session.observedWord
     ? index?.surahByNumber.get(session.observedWord.surah)
     : null;
-  const skipWarningSurah = skipWarning
-    ? index?.surahByNumber.get(skipWarning.location.surah)
+  const pendingSwitchSurah = session.pendingSurahSwitch
+    ? index?.surahByNumber.get(session.pendingSurahSwitch.surah) ?? null
     : null;
-  const skipWarningAyah = skipWarning
-    ? skipWarningSurah?.ayahs.find((ayah) => ayah.number === skipWarning.location.ayah)
-    : null;
-  const skipWarningWord =
-    skipWarning && skipWarningAyah
-      ? skipWarningAyah.words[skipWarning.location.word - 1]
-      : undefined;
-  const skipWarningSourceSurah = skipWarning?.sourceLocation
-    ? index?.surahByNumber.get(skipWarning.sourceLocation.surah)
-    : null;
-  const skipWarningSourceAyah = skipWarning?.sourceLocation
-    ? skipWarningSourceSurah?.ayahs.find(
-      (ayah) => ayah.number === skipWarning.sourceLocation?.ayah,
-    )
-    : null;
-  const skipWarningSourceWord =
-    skipWarning?.sourceLocation && skipWarningSourceAyah
-      ? skipWarningSourceAyah.words[skipWarning.sourceLocation.word - 1]
-      : undefined;
+
+  const handleConfirmSurahSwitch = useCallback(() => {
+    const pending = session.pendingSurahSwitch;
+    if (!pending) return;
+    const loc = wordLocation(pending.word);
+    const targetPage =
+      wordMap?.byWordId.get(loc)?.page ??
+      pageOfAyah(index, pending.word.surah, pending.word.ayah);
+    session.confirmSurahSwitch();
+    setAutoFollow(true);
+    if (targetPage) setPage(targetPage);
+  }, [index, session, wordMap]);
   const activeSkipRecoveryChoice =
     skipWarning && skipRecoveryChoice?.id === skipWarning.id
       ? skipRecoveryChoice.action
@@ -1383,249 +1990,896 @@ export default function App() {
             ? "جارٍ الاستئناف"
             : session.phase === "paused"
               ? "متوقف مؤقتًا"
-              : TRACKER_STATE_LABELS[session.positionState] ?? "جاهز";
+              : TRACKER_STATE_LABELS[session.positionState] ?? "جاهز للتلاوة";
   const audioDetected = session.audioLevel > -55;
-  const busy =
-    session.phase === "starting" ||
-    session.phase === "stopping" ||
-    session.phase === "pausing" ||
-    session.phase === "resuming";
-  return (
-    <div className={`app-shell theme-${theme}`}>
-      <header className="topbar">
-        <div className="brand">
-          <img
-            className="brand-mark"
-            src={`${import.meta.env.BASE_URL}icons/icon.svg`}
-            alt=""
-            width={56}
-            height={56}
-          />
-          <div className="brand-copy">
-            <div className="brand-title">رَتِّيل</div>
-            <div className="brand-subtitle">﴿وَرَتِّلِ الْقُرْآنَ تَرْتِيلًا﴾</div>
-          </div>
-        </div>
+  const positionUncertain =
+    session.phase === "listening" &&
+    (session.positionState === "ambiguous" || session.positionState === "lost");
+  const firstPageEntry = displayedPageAyahs[0] ?? pageAyahs[0] ?? null;
+  const currentPageLayout = mushafLayout?.pages[page - 1] ?? null;
+  const currentPageSurah =
+    (currentPageLayout?.s[0] ? index?.surahByNumber.get(currentPageLayout.s[0]) : null) ??
+    firstPageEntry?.surah ??
+    currentSurah;
 
-        <div className="topbar-status">
-          <span className={`tracker-chip phase-${session.phase}`}>
-            <span className={`status-dot ${session.phase === "listening" ? "is-live" : ""}`} />
-            {statusLabel}
-          </span>
-          <span className="info-chip">حفص</span>
-          {offlineReady ? (
-            <span className="offline-ready-badge" role="status" aria-live="polite">
-              <span className="offline-ready-dot" />
-              متاح دون إنترنت
-            </span>
-          ) : null}
-          {session.modelInfo ? (
-            <span className="info-chip is-model">
-              {session.modelInfo.tier === "full" ? "Full" : "Lite"}
-            </span>
-          ) : null}
+  const activeVerse = useMemo<{ surah: number; ayah: number } | null>(() => {
+    if (session.observedWord) {
+      return { surah: session.observedWord.surah, ayah: session.observedWord.ayah };
+    }
+    if (focusedAyah) return focusedAyah;
+    if (firstPageEntry) {
+      return { surah: firstPageEntry.surah.number, ayah: firstPageEntry.ayah.number };
+    }
+    return currentSurah ? { surah: currentSurah.number, ayah: 1 } : null;
+  }, [currentSurah, firstPageEntry, focusedAyah, session.observedWord]);
+
+  const activeVerseSurah = activeVerse
+    ? index?.surahByNumber.get(activeVerse.surah) ?? null
+    : null;
+  const activeVerseLabel = activeVerse
+    ? `${activeVerseSurah?.name ?? `سورة ${formatArabicDigits(activeVerse.surah)}`} · ${formatArabicDigits(activeVerse.ayah)}`
+    : null;
+
+  const bookmarkedAyahSet = useMemo(() => {
+    const set = new Set<string>();
+    for (const bm of bookmarks) {
+      if (bm.ayah !== null) set.add(ayahLocation(bm.surah, bm.ayah));
+    }
+    return set;
+  }, [bookmarks]);
+
+  const currentPageBookmarked = useMemo(
+    () => bookmarks.some((bm) => bm.id === bookmarkIdForPage(page)),
+    [bookmarks, page],
+  );
+
+  const activeProgressTrack: ProgressTrack = mode === "memorization" ? "reading" : "tasmi";
+
+  // Update per-Surah progress live whenever the engine locks on a recited ayah
+  useEffect(() => {
+    if (session.positionState !== "locked" || !session.observedWord) return;
+    const { surah, ayah } = session.observedWord;
+    setSurahProgress((previous) => {
+      const updated = recordSurahAyahProgress(previous, activeProgressTrack, surah, ayah);
+      if (!updated) return previous;
+      writeSurahProgress(updated);
+      return updated;
+    });
+  }, [activeProgressTrack, session.observedWord, session.positionState]);
+
+  const handleResetSurahProgress = useCallback(() => {
+    setSurahProgress((previous) => {
+      const updated = clearTrackProgress(previous, activeProgressTrack);
+      writeSurahProgress(updated);
+      return updated;
+    });
+  }, [activeProgressTrack]);
+
+  // Persist last reading position whenever page or active verse updates.
+  useEffect(() => {
+    if (!firstPageEntry) return;
+    const targetSurah =
+      session.observedWord
+        ? index?.surahByNumber.get(session.observedWord.surah) ?? firstPageEntry.surah
+        : firstPageEntry.surah;
+    const targetAyah = session.observedWord?.ayah ?? firstPageEntry.ayah.number;
+    const nextPos: LastReadingPosition = {
+      page,
+      surah: targetSurah.number,
+      ayah: targetAyah,
+      surahName: targetSurah.name,
+      updatedAt: new Date().toISOString(),
+    };
+    setLastPosition(nextPos);
+    writeLastPosition(nextPos);
+  }, [firstPageEntry, index, page, session.observedWord]);
+
+  // Surface newly confirmed mistakes gently in the contextual error popover.
+  useEffect(() => {
+    if (session.phase === "starting") {
+      seenMistakeIdsRef.current.clear();
+      setSelectedMistake(null);
+      return;
+    }
+    const latestConfirmed = session.mistakes.find(
+      (m) => m.state === "confirmed" && !seenMistakeIdsRef.current.has(m.id),
+    );
+    if (latestConfirmed) {
+      seenMistakeIdsRef.current.add(latestConfirmed.id);
+      if (
+        !skipWarning &&
+        !(hideSkipCards && isPassageSkip(latestConfirmed.errorClass)) &&
+        !(hideWrongWordCards && latestConfirmed.errorClass === "wrong_word") &&
+        !(hideAddedWordCards && latestConfirmed.errorClass === "added_word")
+      ) {
+        setSelectedMistake(latestConfirmed);
+      }
+    }
+  }, [
+    hideAddedWordCards,
+    hideSkipCards,
+    hideWrongWordCards,
+    session.mistakes,
+    session.phase,
+    skipWarning,
+  ]);
+
+  // Clear an open popover immediately if the user hides its card type in Settings.
+  useEffect(() => {
+    if (
+      (hideWrongWordCards && selectedMistake?.errorClass === "wrong_word") ||
+      (hideAddedWordCards && selectedMistake?.errorClass === "added_word")
+    ) {
+      setSelectedMistake(null);
+    }
+  }, [hideAddedWordCards, hideWrongWordCards, selectedMistake]);
+
+  // Sync fullscreen state with browser.
+  useEffect(() => {
+    const handleFsChange = () => setIsFullscreen(Boolean(document.fullscreenElement));
+    document.addEventListener("fullscreenchange", handleFsChange);
+    return () => document.removeEventListener("fullscreenchange", handleFsChange);
+  }, []);
+
+  // Auto-hide bookmark confirmation toast.
+  useEffect(() => {
+    if (!bookmarkToast) return;
+    const timer = window.setTimeout(() => setBookmarkToast(null), 2600);
+    return () => window.clearTimeout(timer);
+  }, [bookmarkToast]);
+
+  // Surface a brief non-blocking notice when a session ends due to inactivity/unrecognized speech.
+  useEffect(() => {
+    if (!session.endedByInactivity || session.phase !== "idle") return;
+    setInactivityToast("انتهت الجلسة تلقائيًا لعدم رصد تلاوة واضحة");
+  }, [session.endedByInactivity, session.phase]);
+
+  useEffect(() => {
+    if (!inactivityToast) return;
+    const timer = window.setTimeout(() => setInactivityToast(null), 3800);
+    return () => window.clearTimeout(timer);
+  }, [inactivityToast]);
+
+  const toggleFullscreen = useCallback(() => {
+    if (!document.fullscreenElement) {
+      void document.documentElement.requestFullscreen?.().catch(() => { });
+    } else {
+      void document.exitFullscreen?.().catch(() => { });
+    }
+  }, []);
+
+  // Keyboard shortcuts for comfortable reading (RTL page turn, Search, Fullscreen, Esc).
+  useEffect(() => {
+    const onKeyDown = (event: KeyboardEvent) => {
+      const target = event.target as HTMLElement | null;
+      const isEditable =
+        target &&
+        (target.tagName === "INPUT" ||
+          target.tagName === "TEXTAREA" ||
+          target.tagName === "SELECT" ||
+          target.isContentEditable);
+
+      if (event.key === "Escape") {
+        if (navDrawerOpen) setNavDrawerOpen(false);
+        else if (sessionDrawerOpen) setSessionDrawerOpen(false);
+        else if (selectedMistake) setSelectedMistake(null);
+        else if (skipWarning) setSkipWarning(null);
+        return;
+      }
+
+      if (isEditable || firstRunOpen) return;
+
+      if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "k") {
+        event.preventDefault();
+        if (isSurahNavigationLocked) {
+          notifySurahLock();
+          return;
+        }
+        setNavDrawerTab("search");
+        setNavDrawerOpen(true);
+        return;
+      }
+
+      if (event.key === "/") {
+        event.preventDefault();
+        if (isSurahNavigationLocked) {
+          notifySurahLock();
+          return;
+        }
+        setNavDrawerTab("search");
+        setNavDrawerOpen(true);
+        return;
+      }
+
+      if (!event.ctrlKey && !event.metaKey && !event.altKey) {
+        if (event.key === "ArrowLeft" && !navDrawerOpen && !sessionDrawerOpen) {
+          event.preventDefault();
+          goToPage(previousPageRef.current + 1);
+        } else if (event.key === "ArrowRight" && !navDrawerOpen && !sessionDrawerOpen) {
+          event.preventDefault();
+          goToPage(previousPageRef.current - 1);
+        } else if (event.key.toLowerCase() === "f" && !navDrawerOpen && !sessionDrawerOpen) {
+          event.preventDefault();
+          toggleFullscreen();
+        }
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [
+    firstRunOpen,
+    goToPage,
+    isSurahNavigationLocked,
+    navDrawerOpen,
+    notifySurahLock,
+    selectedMistake,
+    sessionDrawerOpen,
+    skipWarning,
+    toggleFullscreen,
+  ]);
+
+  const jumpToAyah = useCallback(
+    (targetSurah: number, targetAyah: number) => {
+      if (lockedTasmiSurahNumber !== null && targetSurah !== lockedTasmiSurahNumber) {
+        notifySurahLock();
+        return;
+      }
+      const targetPage =
+        wordMap?.pageByAyah.get(`${targetSurah}:${targetAyah}`) ??
+        pageOfAyah(index, targetSurah, targetAyah);
+      if (targetPage) {
+        if (targetPage !== previousPageRef.current) skipNextPageTopScrollRef.current = true;
+        setPage(targetPage);
+      }
+      setFocusedAyah({ surah: targetSurah, ayah: targetAyah });
+      setAutoFollow(false);
+      if (session.phase === "idle") {
+        const sObj = index?.surahByNumber.get(targetSurah);
+        setSurahNumber(targetSurah);
+        setFromAyah(targetAyah);
+        if (sObj) setToAyah(sObj.ayahs.length);
+      }
+      window.setTimeout(() => {
+        const el = document.querySelector(
+          `[data-ayah="${ayahLocation(targetSurah, targetAyah)}"]`,
+        );
+        el?.scrollIntoView({
+          behavior: window.matchMedia("(prefers-reduced-motion: reduce)").matches
+            ? "auto"
+            : "smooth",
+          block: "center",
+        });
+      }, 60);
+    },
+    [index, lockedTasmiSurahNumber, notifySurahLock, session.phase, wordMap],
+  );
+
+  const handleToggleCurrentPageBookmark = useCallback(() => {
+    const id = bookmarkIdForPage(page);
+    setBookmarks((previous) => {
+      const exists = previous.some((bm) => bm.id === id);
+      const next = exists
+        ? previous.filter((bm) => bm.id !== id)
+        : [
+          {
+            id,
+            page,
+            surah: currentPageSurah?.number ?? 1,
+            ayah: null,
+            surahName: currentPageSurah?.name ?? `صفحة ${formatArabicDigits(page)}`,
+            createdAt: new Date().toISOString(),
+          },
+          ...previous,
+        ];
+      writeBookmarks(next);
+      setBookmarkToast(
+        exists
+          ? `أُزيلت علامة الصفحة ${formatArabicDigits(page)}`
+          : `حُفظت علامة للصفحة ${formatArabicDigits(page)}`,
+      );
+      return next;
+    });
+  }, [currentPageSurah, page]);
+
+  const handleSelectAyah = useCallback(
+    (targetSurah: number, targetAyah: number) => {
+      setFocusedAyah({ surah: targetSurah, ayah: targetAyah });
+      const id = bookmarkIdForAyah(targetSurah, targetAyah);
+      const sObj = index?.surahByNumber.get(targetSurah);
+      const targetPage = pageOfAyah(index, targetSurah, targetAyah) ?? page;
+      setBookmarks((previous) => {
+        const exists = previous.some((bm) => bm.id === id);
+        const next = exists
+          ? previous.filter((bm) => bm.id !== id)
+          : [
+            {
+              id,
+              page: targetPage,
+              surah: targetSurah,
+              ayah: targetAyah,
+              surahName: sObj?.name ?? `سورة ${formatArabicDigits(targetSurah)}`,
+              createdAt: new Date().toISOString(),
+            },
+            ...previous,
+          ];
+        writeBookmarks(next);
+        setBookmarkToast(
+          exists
+            ? `أُزيلت علامة ${sObj?.name ?? ""} · الآية ${formatArabicDigits(targetAyah)}`
+            : `حُفظت علامة ${sObj?.name ?? ""} · الآية ${formatArabicDigits(targetAyah)}`,
+        );
+        return next;
+      });
+    },
+    [index, page],
+  );
+
+  const handleRemoveBookmark = useCallback((id: string) => {
+    setBookmarks((previous) => {
+      const next = previous.filter((bm) => bm.id !== id);
+      writeBookmarks(next);
+      return next;
+    });
+  }, []);
+
+  const handleJumpToMistake = useCallback(
+    (mistake: DisplayMistake) => {
+      if (
+        !(hideWrongWordCards && mistake.errorClass === "wrong_word") &&
+        !(hideAddedWordCards && mistake.errorClass === "added_word")
+      ) {
+        setSelectedMistake(mistake);
+      }
+      setSessionDrawerOpen(false);
+      jumpToAyah(mistake.location.surah, mistake.location.ayah);
+    },
+    [hideAddedWordCards, hideWrongWordCards, jumpToAyah],
+  );
+
+  const handleRepeatFromAyah = useCallback(
+    (targetSurah: number, targetAyah: number) => {
+      if (!data) return;
+      const sObj = index?.surahByNumber.get(targetSurah);
+      if (!sObj) return;
+      const clampedAyah = Math.max(1, Math.min(targetAyah, sObj.ayahs.length));
+      const passage: Passage = {
+        surah: targetSurah,
+        fromAyah: clampedAyah,
+        toAyah: Math.min(sObj.ayahs.length, Math.max(clampedAyah, toAyah)),
+      };
+      setSurahNumber(targetSurah);
+      setFromAyah(clampedAyah);
+      setToAyah(passage.toAyah);
+      const targetPage = pageOfAyah(index, targetSurah, clampedAyah);
+      if (targetPage) setPage(targetPage);
+      setFocusedAyah({ surah: targetSurah, ayah: clampedAyah });
+      setSelectedMistake(null);
+      setSessionDrawerOpen(false);
+
+      if (session.phase === "idle") {
+        setAutoFollow(true);
+        const startMode =
+          mode === "tasmi" ? "tasmi-specific" : "memorization";
+        if (mode === "tasmi") {
+          setTasmiSubMode("specific");
+          setSpecificRangeEnabled(true);
+        } else if (mode === "memorization") {
+          setReadingSubMode("specific");
+        }
+        startSessionWithHistory(
+          {
+            mode: startMode,
+            passage,
+            passageWordLocations: passageLocations(data, passage),
+          },
+          mode === "tasmi" ? "tasmi" : "reading",
+          passage,
+        );
+      }
+    },
+    [data, index, mode, session.phase, toAyah],
+  );
+
+  const handleRepeatMistake = useCallback(
+    (mistake: DisplayMistake) => {
+      if (skipWarning && skipWarning.id === mistake.id && session.phase === "listening") {
+        session.chooseSkipRecovery(skipWarning.id, "repeat");
+        setSkipRecoveryChoice({ id: skipWarning.id, action: "repeat" });
+        jumpToAyah(mistake.location.surah, mistake.location.ayah);
+        return;
+      }
+      if (session.phase === "idle") {
+        handleRepeatFromAyah(mistake.location.surah, mistake.location.ayah);
+      } else {
+        jumpToAyah(mistake.location.surah, mistake.location.ayah);
+      }
+    },
+    [handleRepeatFromAyah, jumpToAyah, session, skipWarning],
+  );
+
+  const activePopoverMistake = skipWarning ?? selectedMistake;
+  const visiblePopoverMistake =
+    activePopoverMistake &&
+      ((hideSkipCards && isPassageSkip(activePopoverMistake.errorClass)) ||
+        (hideWrongWordCards && activePopoverMistake.errorClass === "wrong_word") ||
+        (hideAddedWordCards && activePopoverMistake.errorClass === "added_word"))
+      ? null
+      : activePopoverMistake;
+  const activePopoverLoc = visiblePopoverMistake
+    ? wordLocation(visiblePopoverMistake.location)
+    : null;
+  const guidedStepLabel =
+    guidedStep === "study"
+      ? "ابدأ القراءة"
+      : guidedStep === "review"
+        ? "أعد المحاولة"
+        : guidedStep === "complete"
+          ? "ابدأ من جديد"
+          : "ابدأ الاسترجاع";
+
+  const versesHidden =
+    (mode === "tasmi" && !tasmiReviewVisible) || (mode === "guided" && guidedTextMasked);
+
+  // Ordered candidate words for Tasmi word (<) and ayah (<<) hints, working both
+  // before starting (from current page / passage) and during active recitation.
+  const tasmiHintCandidates = useMemo(() => {
+    if (!data || mode !== "tasmi" || tasmiReviewVisible) return [];
+
+    type HintWordEntry = { loc: string; surah: number; ayah: number; word: number };
+    const entries: HintWordEntry[] = [];
+
+    const pushSurahRange = (sNum: number, from: number, to: number) => {
+      const sObj = data.surahs.find((item) => item.number === sNum);
+      if (!sObj) return;
+      for (const ayah of sObj.ayahs) {
+        if (ayah.number < from || ayah.number > to) continue;
+        for (let idx = 0; idx < ayah.words.length; idx += 1) {
+          const wNum = idx + 1;
+          entries.push({
+            loc: wordLocation({ surah: sNum, ayah: ayah.number, word: wNum }),
+            surah: sNum,
+            ayah: ayah.number,
+            word: wNum,
+          });
+        }
+      }
+    };
+
+    if (tasmiSubMode === "specific" && selectedPassage) {
+      pushSurahRange(
+        selectedPassage.surah,
+        selectedPassage.fromAyah,
+        selectedPassage.toAyah,
+      );
+      return entries;
+    }
+
+    const cursor = session.expectedWord ?? session.observedWord;
+    if (cursor) {
+      const sObj = data.surahs.find((item) => item.number === cursor.surah);
+      if (sObj) {
+        pushSurahRange(cursor.surah, 1, sObj.ayahs.length);
+      }
+      if (cursor.surah < 114) {
+        const nextObj = data.surahs.find((item) => item.number === cursor.surah + 1);
+        if (nextObj) {
+          pushSurahRange(nextObj.number, 1, nextObj.ayahs.length);
+        }
+      }
+      return entries;
+    }
+
+    // Before any word is recognized in Auto/Free Tasmi: use words on the current page.
+    for (const entry of pageAyahs) {
+      for (let idx = 0; idx < entry.ayah.words.length; idx += 1) {
+        const wNum = idx + 1;
+        entries.push({
+          loc: wordLocation({
+            surah: entry.surah.number,
+            ayah: entry.ayah.number,
+            word: wNum,
+          }),
+          surah: entry.surah.number,
+          ayah: entry.ayah.number,
+          word: wNum,
+        });
+      }
+    }
+    return entries;
+  }, [
+    data,
+    mode,
+    pageAyahs,
+    selectedPassage,
+    session.expectedWord,
+    session.observedWord,
+    tasmiReviewVisible,
+    tasmiSubMode,
+  ]);
+
+  const isTasmiWordHidden = useCallback(
+    (entry: { loc: string; surah: number; ayah: number; word: number }) => {
+      if (session.revealedWordLocations.has(entry.loc)) return false;
+      const furthest = session.furthestRecitedWord;
+      if (furthest) {
+        if (entry.surah < furthest.surah) return false;
+        if (entry.surah === furthest.surah && entry.ayah < furthest.ayah) return false;
+        if (
+          entry.surah === furthest.surah &&
+          entry.ayah === furthest.ayah &&
+          entry.word <= furthest.word
+        ) {
+          return false;
+        }
+      }
+      return true;
+    },
+    [session.furthestRecitedWord, session.revealedWordLocations],
+  );
+
+  const tasmiHintStartIndex = useMemo(() => {
+    if (tasmiHintCandidates.length === 0) return 0;
+    if (session.expectedWord) {
+      const idx = tasmiHintCandidates.findIndex(
+        (entry) => entry.loc === wordLocation(session.expectedWord!),
+      );
+      if (idx >= 0) return idx;
+    }
+    if (session.observedWord) {
+      const idx = tasmiHintCandidates.findIndex(
+        (entry) => entry.loc === wordLocation(session.observedWord!),
+      );
+      if (idx >= 0) return idx + 1;
+    }
+    return 0;
+  }, [session.expectedWord, session.observedWord, tasmiHintCandidates]);
+
+  const nextHiddenHintEntry = useMemo(() => {
+    for (let i = tasmiHintStartIndex; i < tasmiHintCandidates.length; i += 1) {
+      const entry = tasmiHintCandidates[i];
+      if (isTasmiWordHidden(entry)) return entry;
+    }
+    return null;
+  }, [isTasmiWordHidden, tasmiHintCandidates, tasmiHintStartIndex]);
+
+  const canTasmiHint = Boolean(nextHiddenHintEntry);
+
+  const handleHintWord = useCallback(() => {
+    if (!nextHiddenHintEntry) return;
+    session.revealHintLocations([nextHiddenHintEntry.loc]);
+  }, [nextHiddenHintEntry, session]);
+
+  const handleHintAyah = useCallback(() => {
+    if (!nextHiddenHintEntry) return;
+    const { surah: targetSurah, ayah: targetAyah } = nextHiddenHintEntry;
+    const remainingInAyah = tasmiHintCandidates
+      .filter(
+        (entry) =>
+          entry.surah === targetSurah &&
+          entry.ayah === targetAyah &&
+          isTasmiWordHidden(entry),
+      )
+      .map((entry) => entry.loc);
+    if (remainingInAyah.length === 0) return;
+    session.revealHintLocations(remainingInAyah);
+  }, [isTasmiWordHidden, nextHiddenHintEntry, session, tasmiHintCandidates]);
+
+  function handleToggleVersesHidden() {
+    if (session.phase !== "idle") return;
+    if (mode === "guided") finalizeGuidedHistory();
+    if (versesHidden) {
+      setMode("memorization");
+      setTasmiReviewVisible(false);
+      setAutoFollow(false);
+    } else {
+      setMode("tasmi");
+      setTasmiSubMode("auto");
+      setTasmiReviewVisible(false);
+      setAutoFollow(false);
+      session.resetTasmiState();
+    }
+  }
+
+  return (
+    <div className={`app-shell theme-${theme} ${isFullscreen ? "is-fullscreen" : ""}`}>
+      <header className="topbar">
+        <div className="topbar-start">
+          <div className="brand">
+            <div className="brand-mark-metallic">
+              <img
+                className="brand-mark-bg"
+                src={`${import.meta.env.BASE_URL}icons/logo-bg.png`}
+                alt=""
+                aria-hidden="true"
+                width={42}
+                height={42}
+              />
+              <MetallicPaint
+                className="brand-mark-fg"
+                imageSrc={`${import.meta.env.BASE_URL}icons/logo-mark.png`}
+                color="#39d7a9"
+                edgeBend={0.9}
+                density={2.5}
+                scale={0.68}
+                lightMode={false}
+                ariaLabel="شعار رَتِّيل"
+              />
+            </div>
+            <div className="brand-copy">
+              <span className="brand-title">رَتِّيل</span>
+            </div>
+          </div>
+
           <button
             type="button"
-            className="theme-toggle"
-            onClick={() => setTheme((current) => (current === "light" ? "dark" : "light"))}
-            aria-label={theme === "light" ? "تفعيل الوضع الليلي" : "تفعيل الوضع الورقي"}
-            title={theme === "light" ? "الوضع الليلي" : "الوضع الورقي"}
+            className="location-pill"
+            disabled={isSurahNavigationLocked}
+            onClick={() => {
+              setNavDrawerTab("surahs");
+              setNavDrawerOpen(true);
+            }}
+            title={
+              isSurahNavigationLocked
+                ? "أنهِ السورة الحالية أو أنهِ الجلسة للانتقال لسورة أخرى"
+                : "فتح فهرس السور والأجزاء والصفحات"
+            }
+            aria-label="فتح فهرس السور والأجزاء"
           >
-            {theme === "light" ? <MoonIcon size={17} /> : <SunIcon size={17} />}
+            <BookOpenIcon size={16} />
+            <span className="location-pill-surah">
+              {currentPageSurah?.name ?? "المصحف الشريف"}
+            </span>
+            <span className="location-pill-sep" aria-hidden="true">·</span>
+            <span className="location-pill-meta">
+              الجزء {formatArabicDigits(currentPageLayout?.j ?? firstPageEntry?.ayah.juz ?? 1)}
+            </span>
+            <span className="location-pill-sep" aria-hidden="true">·</span>
+            <span className="location-pill-meta">
+              ص {formatArabicDigits(page)}
+            </span>
           </button>
-          <a
-            className="feedback-link bug-report-link"
-            href={FEEDBACK_FORM_URL}
-            target="_blank"
-            rel="noreferrer"
-            aria-label="الإبلاغ عن مشكلة"
-          >
-            <span className="report-wave" aria-hidden="true"><span /></span>
-            الإبلاغ عن مشكلة
-          </a>
         </div>
-      </header>
 
-      {dataError ? (
-        <div className="global-error">
-          <strong>تعذر تحميل بيانات المصحف.</strong>
-          <span>{dataError}</span>
-        </div>
-      ) : null}
-      <main className="workspace">
-        <aside className="sidebar">
-          <nav className="sidebar-tabs" role="tablist" aria-label="أقسام التطبيق">
+        <div className="topbar-center">
+          <div className="page-nav">
             <button
               type="button"
-              role="tab"
-              id="session-tab"
-              aria-selected={sidebarTab === "session"}
-              aria-controls="session-tabpanel"
-              className={sidebarTab === "session" ? "is-active" : ""}
-              onClick={() => setSidebarTab("session")}
+              className="icon-button"
+              onClick={() => goToPage(page - 1)}
+              disabled={page <= minAllowedPage}
+              aria-label="الصفحة السابقة"
+              title={
+                isSurahNavigationLocked && page <= minAllowedPage
+                  ? "أنهِ السورة الحالية أو أنهِ الجلسة للانتقال لسورة أخرى"
+                  : "الصفحة السابقة (سهم يمين)"
+              }
             >
-              الجلسة
+              <ChevronRightIcon size={18} />
             </button>
+
+            <label className="page-input" title="انتقال مباشر لرقم الصفحة">
+              <input
+                type="text"
+                inputMode="numeric"
+                value={pageInputDraft ?? formatArabicDigits(page)}
+                disabled={isSurahNavigationLocked && minAllowedPage === maxAllowedPage}
+                onFocus={(event) => event.currentTarget.select()}
+                onChange={(event) => {
+                  const raw = event.target.value;
+                  const normalized = raw
+                    .replace(/[٠-٩]/g, (ch) => String(ch.charCodeAt(0) - 0x0660))
+                    .replace(/[۰-۹]/g, (ch) => String(ch.charCodeAt(0) - 0x06f0))
+                    .replace(/[^0-9]/g, "")
+                    .slice(0, 3);
+                  setPageInputDraft(normalized ? formatArabicDigits(normalized) : "");
+                }}
+                onBlur={() => {
+                  if (pageInputDraft !== null) {
+                    const parsed = parseArabicOrLatinPage(pageInputDraft);
+                    if (parsed !== null) goToPage(parsed);
+                    setPageInputDraft(null);
+                  }
+                }}
+                onKeyDown={(event) => {
+                  if (event.key === "Enter") {
+                    const parsed = parseArabicOrLatinPage(
+                      pageInputDraft ?? formatArabicDigits(page),
+                    );
+                    if (parsed !== null) goToPage(parsed);
+                    setPageInputDraft(null);
+                    event.currentTarget.blur();
+                  } else if (event.key === "Escape") {
+                    setPageInputDraft(null);
+                    event.currentTarget.blur();
+                  }
+                }}
+                aria-label="رقم الصفحة"
+              />
+              <span className="page-total">/ {formatArabicDigits(TOTAL_PAGES)}</span>
+            </label>
+
             <button
               type="button"
-              role="tab"
-              id="history-tab"
-              aria-selected={sidebarTab === "history"}
-              aria-controls="history-tabpanel"
-              className={sidebarTab === "history" ? "is-active" : ""}
-              onClick={() => setSidebarTab("history")}
+              className="icon-button"
+              onClick={() => goToPage(page + 1)}
+              disabled={page >= maxAllowedPage}
+              aria-label="الصفحة التالية"
+              title={
+                isSurahNavigationLocked && page >= maxAllowedPage
+                  ? "أنهِ السورة الحالية أو أنهِ الجلسة للانتقال لسورة أخرى"
+                  : "الصفحة التالية (سهم يسار)"
+              }
             >
-              السجل
-              {historyEntries.length > 0 ? (
-                <span className="history-tab-count">{formatArabicDigits(historyEntries.length)}</span>
-              ) : null}
+              <ChevronLeftIcon size={18} />
             </button>
-          </nav>
-          {sidebarTab === "session" ? (
-            <div className="sidebar-tab-content" id="session-tabpanel" role="tabpanel" aria-labelledby="session-tab">
-              <ControlPanel
-                data={data}
-                mode={mode}
-                onModeChange={handleModeChange}
-                tasmiSubMode={tasmiSubMode}
-                onTasmiSubModeChange={handleTasmiSubModeChange}
-                specificRangeEnabled={specificRangeEnabled}
-                onSpecificRangeEnabledChange={setSpecificRangeEnabled}
-                surah={surahNumber}
-                onSurahChange={handleSurahChange}
-                fromAyah={fromAyah}
-                onFromAyahChange={handleFromAyahChange}
-                toAyah={toAyah}
-                onToAyahChange={handleToAyahChange}
-                guidedCleanAttemptsRequired={guidedCleanAttemptsRequired}
-                onGuidedCleanAttemptsRequiredChange={setGuidedCleanAttemptsRequired}
-                tier={tier}
-                onTierChange={setTier}
-                phase={session.phase}
-                loadProgress={session.loadProgress}
-                modelInfo={session.modelInfo}
-                modelCacheChecked={session.modelCacheChecked}
-                modelCached={session.modelCached}
-                preloading={session.preloading}
-                tajweedEnabled={tajweedEnabled}
-                onTajweedEnabledChange={setTajweedEnabled}
-                error={sessionErrorMessage}
-                elapsedMs={session.elapsedMs}
-                recitedCount={session.recitedCount}
-                confirmedCount={session.confirmedCount}
-                accuracyPercent={session.accuracyPercent}
-                audioLevel={session.audioLevel}
-                onStart={handleStart}
-                onPause={() => void session.pause()}
-                onResume={() => void session.resume()}
-                onStop={() => void session.stop()}
-                onPreload={handleModelPreload}
-              />
-              <MistakesPanel
-                mistakes={session.mistakes}
-                index={index}
-                hintsUsedCount={session.hintsUsedCount}
-                hintedWordsCount={session.hintedWordsCount}
-              />
-              {tajweedEnabledForMode ? (
-                <TajweedPanel events={session.tajweedEvents} index={index} />
-              ) : null}
-            </div>
-          ) : (
-            <div className="sidebar-tab-content" id="history-tabpanel" role="tabpanel" aria-labelledby="history-tab">
-              <SessionHistoryPanel
-                entries={historyEntries}
-                index={index}
-                error={historyError}
-                onClear={handleClearHistory}
-              />
-            </div>
-          )}
-        </aside>
+          </div>
 
-        <section className="stage" ref={stageRef}>
-          <div className="page-toolbar">
-            <div className="page-nav">
-              <button
-                type="button"
-                className="icon-button"
-                onClick={() => goToPage(page - 1)}
-                disabled={page <= 1}
-                aria-label="الصفحة السابقة"
-                title="الصفحة السابقة"
-              >
-                <ChevronLeftIcon size={20} />
-              </button>
-
-              <label className="page-input">
-                <span>صفحة</span>
-                <input
-                  type="number"
-                  min={1}
-                  max={TOTAL_PAGES}
-                  value={page}
-                  onChange={(event) => goToPage(Number(event.target.value))}
-                />
-                <span className="page-total">/ {formatArabicDigits(TOTAL_PAGES)}</span>
-              </label>
-
-              <button
-                type="button"
-                className="icon-button"
-                onClick={() => goToPage(page + 1)}
-                disabled={page >= TOTAL_PAGES}
-                aria-label="الصفحة التالية"
-                title="الصفحة التالية"
-              >
-                <ChevronRightIcon size={20} />
-              </button>
-            </div>
-
-            <div className="session-live-metrics" aria-live="polite">
-              <span>
-                الدقة <strong>{session.accuracyPercent === null ? "—" : `${formatArabicDigits(session.accuracyPercent)}٪`}</strong>
-              </span>
-              <span>
-                الأخطاء <strong>{formatArabicDigits(session.confirmedCount)}</strong>
-              </span>
-            </div>
-
+          {!isAutoMode ? (
             <button
               type="button"
               className={`follow-toggle ${autoFollow ? "is-active" : ""}`}
               onClick={() => setAutoFollow((value) => !value)}
               aria-pressed={autoFollow}
+              title="تحويل الصفحة تلقائيًا مع التلاوة"
             >
               <span className="follow-dot" />
-              متابعة تلقائية للصفحة
+              <span>متابعة تلقائية</span>
             </button>
-            {mode === "tasmi" && session.phase === "listening" ? (
-              <button
-                type="button"
-                className="tasmi-hint-button"
-                onClick={session.hintNextWord}
-                disabled={!session.canHint}
-                aria-label={
-                  tasmiSubMode === "specific"
-                    ? "كشف ثلاث كلمات تالية كتلميح"
-                    : "كشف الكلمة التالية كتلميح"
-                }
-              >
-                {tasmiSubMode === "specific" ? "كشف ٣ كلمات" : "كشف الكلمة التالية"}
-              </button>
-            ) : null}
-            {mode === "tasmi" && session.hasFinishedSession ? (
-              <button
-                type="button"
-                className="tasmi-review-button"
-                onClick={() => setTasmiReviewVisible((visible) => !visible)}
-                aria-pressed={tasmiReviewVisible}
-              >
-                {tasmiReviewVisible ? "إخفاء" : "إظهار النص للمراجعة"}
-              </button>
-            ) : null}
-          </div>
+          ) : null}
+        </div>
 
+        <div className="topbar-actions">
+          <button
+            type="button"
+            className="icon-button"
+            disabled={isSurahNavigationLocked}
+            onClick={() => {
+              setNavDrawerTab("search");
+              setNavDrawerOpen(true);
+            }}
+            aria-label="بحث في القرآن الكريم"
+            title={
+              isSurahNavigationLocked
+                ? "أنهِ السورة الحالية أو أنهِ الجلسة للانتقال لسورة أخرى"
+                : "بحث في السور والآيات (/)"
+            }
+          >
+            <SearchIcon size={18} />
+          </button>
+
+          <button
+            type="button"
+            className={`icon-button ${currentPageBookmarked ? "is-bookmarked-btn" : ""}`}
+            onClick={handleToggleCurrentPageBookmark}
+            aria-label={
+              currentPageBookmarked
+                ? "إزالة العلامة المرجعية للصفحة"
+                : "إضافة علامة مرجعية للصفحة"
+            }
+            title={
+              currentPageBookmarked
+                ? "إزالة علامة الصفحة الحالية"
+                : "حفظ علامة للصفحة الحالية"
+            }
+            aria-pressed={currentPageBookmarked}
+          >
+            {currentPageBookmarked ? (
+              <BookmarkFilledIcon size={18} />
+            ) : (
+              <BookmarkIcon size={18} />
+            )}
+          </button>
+
+          <button
+            type="button"
+            className="icon-button"
+            onClick={() => {
+              setSidebarTab("history");
+              setSessionDrawerOpen(true);
+            }}
+            aria-label="سجل التلاوات"
+            title="سجل التلاوات"
+          >
+            <HistoryIcon size={18} />
+          </button>
+
+          <AnimatedThemeToggler
+            theme={theme}
+            onThemeChange={setTheme}
+            className="icon-button"
+          />
+
+          <button
+            type="button"
+            className="icon-button is-desktop-only"
+            onClick={toggleFullscreen}
+            aria-label={isFullscreen ? "إنهاء ملء الشاشة" : "وضع ملء الشاشة"}
+            title={isFullscreen ? "إنهاء ملء الشاشة (F)" : "وضع ملء الشاشة (F)"}
+          >
+            {isFullscreen ? <MinimizeIcon size={18} /> : <MaximizeIcon size={18} />}
+          </button>
+
+          <button
+            type="button"
+            className={`icon-button ${sessionDrawerOpen ? "is-active" : ""}`}
+            onClick={() => {
+              setSidebarTab("session");
+              setSessionDrawerOpen((open) => !open);
+            }}
+            aria-label="إعدادات الجلسة والوضع"
+            title="إعدادات التلاوة، الحفظ، والنموذج"
+          >
+            <SettingsIcon size={18} />
+            {session.confirmedCount > 0 ? (
+              <span className="icon-button-badge">
+                {formatArabicDigits(session.confirmedCount)}
+              </span>
+            ) : null}
+          </button>
+        </div>
+      </header>
+
+      {dataError || layoutError ? (
+        <div className="global-error" role="alert">
+          <AlertIcon size={17} />
+          <strong>تعذر تحميل بيانات المصحف.</strong>
+          <span>{dataError ?? layoutError}</span>
+        </div>
+      ) : null}
+
+      {session.pendingSurahSwitch && session.phase !== "idle" ? (
+        <div
+          className="surah-switch-banner"
+          role="dialog"
+          aria-live="polite"
+          aria-label="تأكيد تبديل السورة"
+        >
+          <div className="surah-switch-copy">
+            <BookOpenIcon size={16} />
+            <span>
+              هل تريد التبديل إلى{" "}
+              <strong>
+                {pendingSwitchSurah?.name ??
+                  `سورة ${formatArabicDigits(session.pendingSurahSwitch.surah)}`}
+              </strong>
+              {" · "}
+              <small>
+                الآية {formatArabicDigits(session.pendingSurahSwitch.word.ayah)}
+              </small>
+              ؟
+            </span>
+          </div>
+          <div className="surah-switch-actions">
+            <button
+              type="button"
+              className="btn-emerald-xs"
+              onClick={handleConfirmSurahSwitch}
+            >
+              تبديل
+            </button>
+            <button
+              type="button"
+              className="btn-neutral-xs"
+              onClick={session.dismissSurahSwitch}
+            >
+              البقاء
+            </button>
+          </div>
+        </div>
+      ) : bookmarkToast ? (
+        <div className="bookmark-toast" role="status" aria-live="polite">
+          <BookmarkFilledIcon size={14} />
+          <span>{bookmarkToast}</span>
+        </div>
+      ) : inactivityToast ? (
+        <div className="bookmark-toast" role="status" aria-live="polite">
+          <AlertIcon size={14} />
+          <span>{inactivityToast}</span>
+        </div>
+      ) : null}
+
+      <main className="reading-workspace">
+        <section className="stage" ref={stageRef}>
           {mode === "guided" && guidedChunk && guidedStep !== "review" ? (
             <section className="guided-flow-card" aria-live="polite">
               <div className="guided-flow-heading">
@@ -1692,14 +2946,16 @@ export default function App() {
                   <span>
                     {guidedStep === "study"
                       ? "اقرأ حتى آخر كلمة؛ سيُسجّل هذا التكرار تلقائيًا."
-                      : "يستمع الآن؛ أوقف عند الحاجة من لوحة التحكم."}
+                      : "يستمع الآن؛ أوقف عند الحاجة من شريط التلاوة."}
                   </span>
                 ) : null}
               </div>
             </section>
           ) : null}
 
-          {mode === "tasmi" && tasmiSubMode === "free" && session.observedWord ? (
+          {((mode === "tasmi" && tasmiSubMode === "free") ||
+            (mode === "memorization" && readingSubMode === "free")) &&
+            session.observedWord ? (
             <div className="detected-surah-banner" role="status" aria-live="polite">
               <span>الموضع المكتشف</span>
               <strong>
@@ -1709,6 +2965,7 @@ export default function App() {
               </strong>
             </div>
           ) : null}
+
           {showOutOfPassageWarning && outOfPassageWord ? (
             <div className="detected-surah-banner is-warning" role="alert" aria-live="assertive">
               <span>موضع خارج المقطع</span>
@@ -1725,189 +2982,458 @@ export default function App() {
             </div>
           ) : null}
 
-          {dataLoading ? (
-            <div className="stage-loading">
-              <LoaderIcon size={26} />
-              <span>جارٍ تحميل بيانات المصحف...</span>
-            </div>
-          ) : (
-            <MushafPage
-              key={page}
-              page={page}
-              entries={displayedPageAyahs}
-              observed={observedLoc}
-              expected={expectedLoc}
-              mistakes={session.mistakesByLocation}
-              tajweed={tajweedEnabledForMode ? session.tajweedByLocation : EMPTY_TAJWEED}
-              listening={session.phase === "listening"}
-              tasmiSubMode={
-                mode === "guided"
-                  ? guidedTextMasked
-                    ? "specific"
-                    : null
-                  : mode === "tasmi"
-                    ? tasmiSubMode
-                    : null
+          <div className="mushaf-stage-frame">
+            <button
+              type="button"
+              className="mushaf-side-turn is-prev"
+              onClick={() => goToPage(page - 1)}
+              disabled={page <= minAllowedPage}
+              aria-label="الصفحة السابقة"
+              title={
+                isSurahNavigationLocked && page <= minAllowedPage
+                  ? "أنهِ السورة الحالية أو أنهِ الجلسة للانتقال لسورة أخرى"
+                  : "الصفحة السابقة"
               }
-              passage={
-                mode === "tasmi" && tasmiSubMode === "specific"
-                  ? selectedPassage
-                  : mode === "guided" && guidedTextMasked
-                    ? guidedDisplayedPassage
-                    : null
-              }
-              revealedWordLocations={session.revealedWordLocations}
-              hintedWordLocations={session.hintedWordLocations}
-              onRevealHintWord={session.revealHintWord}
-              hintsEnabled={
-                mode === "tasmi" &&
-                (session.phase === "listening" || session.phase === "paused")
-              }
-              revealAll={tasmiReviewVisible}
-            />
-          )}
+            >
+              <ChevronRightIcon size={22} />
+            </button>
 
-          <div className="stage-footer">
-            <div className="stage-hint">
-              <span className={`hint-pulse ${session.phase === "listening" ? "is-live" : ""}`} />
-              {session.phase === "listening" ? (
-                <span>
-                  {session.expectedWord
-                    ? `الموضع المتوقع: ${detectedSurah?.name ?? currentSurah?.name ?? ""} · الآية ${formatArabicDigits(session.expectedWord.ayah)} · الكلمة ${formatArabicDigits(session.expectedWord.word)} · ${audioDetected ? "نلتقط صوتك" : "الميكروفون جاهز؛ ابدأ القراءة بصوت واضح"}`
-                    : session.observedWord
-                      ? `آخر موضع: ${detectedSurah?.name ?? currentSurah?.name ?? ""} · الآية ${formatArabicDigits(session.observedWord.ayah)} · ${audioDetected ? "نلتقط صوتك" : "بانتظار صوتك"}`
-                      : mode === "tasmi" && tasmiSubMode === "free"
-                        ? `يستمع لتحديد موضع التلاوة؛ سيبقى النص مخفيًا حتى يثبته. ${audioDetected ? "نلتقط صوتك." : "الميكروفون جاهز؛ ابدأ القراءة بصوت واضح."}`
-                        : audioDetected
-                          ? "نلتقط صوتك؛ واصل تلاوة المقطع."
-                          : "الميكروفون جاهز؛ ابدأ قراءة المقطع بصوت واضح."}
-                </span>
-              ) : (
-                <span>
-                  {mode === "guided"
-                    ? guidedStep === "study"
-                      ? "اقرأ المقطع بصوتك؛ يُحتسب كل تكرار تلقائيًا عند نهايته."
-                      : guidedStep === "review"
-                        ? "راجع الكلمات المكشوفة ثم أعد المحاولة."
-                        : guidedStep === "cumulative"
-                          ? "أعد من بداية المقطع المحفوظ."
-                          : guidedStep === "complete"
-                            ? "اكتمل الحفظ الجديد."
-                            : "النص مخفي؛ استرجع المقطع حتى آخر كلمة."
+            {dataLoading || layoutLoading ? (
+              <div className="stage-loading">
+                <Loader
+                  size="md"
+                  title="جارٍ تحميل مصحف المدينة النبوية..."
+                  subtitle="يرجى الانتظار قليلًا"
+                />
+              </div>
+            ) : (
+              <MushafPage
+                key={page}
+                page={page}
+                pageLayout={currentPageLayout}
+                fontBaseUrl={mushafLayout?.fontBaseUrl}
+                surahByNumber={index?.surahByNumber ?? null}
+                observed={observedLoc}
+                expected={expectedLoc}
+                observedWordLocations={session.observedWordLocations}
+                mistakes={session.mistakesByLocation}
+                tajweed={tajweedEnabledForMode ? session.tajweedByLocation : EMPTY_TAJWEED}
+                listening={session.phase === "listening"}
+                positionUncertain={positionUncertain}
+                focusedAyah={
+                  focusedAyah ? ayahLocation(focusedAyah.surah, focusedAyah.ayah) : null
+                }
+                selectedMistakeLoc={activePopoverLoc}
+                bookmarkedAyahs={bookmarkedAyahSet}
+                guidedFocusPassage={mode === "guided" ? guidedDisplayedPassage : null}
+                tasmiSubMode={
+                  mode === "guided"
+                    ? guidedTextMasked
+                      ? "specific"
+                      : null
                     : mode === "tasmi"
-                      ? tasmiSubMode === "free"
-                        ? "التسميع الحر يبدأ من أي موضع، بلا سورة محددة مسبقًا."
-                        : "اقرأ المقطع من حفظك؛ الكلمات الصحيحة تظهر تدريجيًا."
-                      : "اختر سورة وآيات للمراجعة، ثم ابدأ التلاوة."}
-                </span>
-              )}
-            </div>
-            <div className="legend" aria-label="دليل ألوان المصحف">
-              <span className="legend-item">
-                <span className="legend-swatch is-observed" /> متابعة
-              </span>
-              <span className="legend-item">
-                <span className="legend-swatch is-expected" /> متوقع
-              </span>
-              <span className="legend-item">
-                <span className="legend-swatch is-wrong" /> خطأ حفظ
-              </span>
-              {tajweedEnabledForMode ? (
-                <span className="legend-item">
-                  <span className="legend-swatch is-tajweed" /> تجويد (تجريبي)
-                </span>
-              ) : null}
-            </div>
+                      ? tasmiSubMode === "specific"
+                        ? "specific"
+                        : "free"
+                      : null
+                }
+                passage={
+                  mode === "tasmi" && tasmiSubMode === "specific"
+                    ? selectedPassage
+                    : mode === "guided" && guidedTextMasked
+                      ? guidedDisplayedPassage
+                      : null
+                }
+                revealedWordLocations={session.revealedWordLocations}
+                revealUpToWord={mode === "tasmi" ? session.furthestRecitedWord : null}
+                hintedWordLocations={session.hintedWordLocations}
+                onRevealHintWord={session.revealHintWord}
+                onSelectMistake={(mistake) => {
+                  if (hideWrongWordCards && mistake.errorClass === "wrong_word") return;
+                  if (hideAddedWordCards && mistake.errorClass === "added_word") return;
+                  if (hideSkipCards && isPassageSkip(mistake.errorClass)) return;
+                  setSelectedMistake(mistake);
+                }}
+                onSelectAyah={handleSelectAyah}
+                hintsEnabled={false}
+                revealAll={tasmiReviewVisible}
+              />
+            )}
+
+            <button
+              type="button"
+              className="mushaf-side-turn is-next"
+              onClick={() => goToPage(page + 1)}
+              disabled={page >= maxAllowedPage}
+              aria-label="الصفحة التالية"
+              title={
+                isSurahNavigationLocked && page >= maxAllowedPage
+                  ? "أنهِ السورة الحالية أو أنهِ الجلسة للانتقال لسورة أخرى"
+                  : "الصفحة التالية"
+              }
+            >
+              <ChevronLeftIcon size={22} />
+            </button>
           </div>
+
+          {!hideStageFooter ? (
+            <div className="stage-footer">
+              <div className="stage-hint">
+                <span className={`hint-pulse ${session.phase === "listening" ? "is-live" : ""}`} />
+                {session.phase === "listening" ? (
+                  <span>
+                    {positionUncertain
+                      ? "الصوت غير واضح أو الموضع قيد التحقق — واصل القراءة بهدوء."
+                      : session.expectedWord
+                        ? `الموضع المتوقع: ${detectedSurah?.name ?? currentSurah?.name ?? ""} · الآية ${formatArabicDigits(session.expectedWord.ayah)} · ${audioDetected ? "نلتقط صوتك" : "الميكروفون جاهز"}`
+                        : session.observedWord
+                          ? `يتابع عند: ${detectedSurah?.name ?? currentSurah?.name ?? ""} · الآية ${formatArabicDigits(session.observedWord.ayah)}`
+                          : audioDetected
+                            ? "نلتقط صوتك؛ واصل التلاوة بوضوح."
+                            : "الميكروفون جاهز؛ ابدأ التلاوة بصوت واضح."}
+                  </span>
+                ) : (
+                  <span>
+                    {mode === "guided"
+                      ? "وضع الحفظ الجديد · اضغط بدء من شريط التلاوة أو افتح الإعدادات لتغيير المقطع."
+                      : mode === "tasmi"
+                        ? tasmiSubMode === "auto"
+                          ? "التسميع التلقائي · ابدأ من أي سورة وسيتعرف عليها تلقائيًا ويتابع معك حتى سورة الناس."
+                          : tasmiSubMode === "free"
+                            ? "التسميع الحر · ابدأ من أي موضع وسيظهر النص تدريجيًا مع تلاوتك."
+                            : "التسميع المحدد · اقرأ من حفظك وانقر أي كلمة مخفية عند الحاجة لتلميح."
+                        : readingSubMode === "auto"
+                          ? "التلاوة التلقائية · اقرأ من أي سورة وسيتحول للمتابعة المتخصصة تلقائيًا."
+                          : readingSubMode === "free"
+                            ? "التلاوة الحرة · اقرأ من أي موضع في المصحف للمتابعة الفورية."
+                            : "مصحف حفص · انقر بدء التلاوة للمتابعة الفورية أو انقر أي رقم آية لحفظ علامة."}
+                  </span>
+                )}
+              </div>
+
+              <div className="legend" aria-label="دليل ألوان المصحف">
+                <span className="legend-item">
+                  <span className="legend-swatch is-observed" /> قراءة حالية
+                </span>
+                <span className="legend-item">
+                  <span className="legend-swatch is-correct" /> صحيح
+                </span>
+                <span className="legend-item">
+                  <span className="legend-swatch is-wrong" /> خطأ
+                </span>
+                <span className="legend-item">
+                  <span className="legend-swatch is-skipped" /> متجاوز
+                </span>
+                <span className="legend-item">
+                  <span className="legend-swatch is-uncertain" /> غير مؤكد
+                </span>
+                {tajweedEnabledForMode ? (
+                  <span className="legend-item">
+                    <span className="legend-swatch is-tajweed" /> تجويد
+                  </span>
+                ) : null}
+              </div>
+            </div>
+          ) : null}
         </section>
       </main>
 
       <footer className="site-footer">
-        <span>
-          محرك <a href="https://tilawa.dev" target="_blank" rel="noreferrer">Tilawa</a> — الكود MIT
-          والأوزان CC BY 4.0.
-        </span>
-        <span>
-          صُنع بواسطة{" "}
-          <a href="https://abdelrhmanmuhamed978.github.io/" target="_blank" rel="noreferrer">
-            Abdelrhman-Dev
-          </a>
-        </span>
-      </footer>
-
-      <div className="mobile-dock">
-        <div className="dock-meta">
-          <span className={`dock-dot ${session.phase === "listening" ? "is-live" : ""}`} />
-          <span className="dock-status">{statusLabel}</span>
-          <span className="dock-time">{formatDuration(session.elapsedMs)}</span>
-        </div>
-        <div className="dock-actions">
-          <PwaInstallButton />
-          <button
-            type="button"
-            className={`dock-button ${session.phase === "listening" ? "is-stop" : ""}`}
-            disabled={
-              busy ||
-              (session.phase === "idle" && !data) ||
-              (session.phase !== "idle" &&
-                session.phase !== "listening" &&
-                session.phase !== "paused")
-            }
-            onClick={
-              session.phase === "listening"
-                ? () => void session.pause()
-                : session.phase === "paused"
-                  ? () => void session.resume()
-                  : handleStart
-            }
-          >
-            {busy ? (
-              <>
-                <LoaderIcon size={16} />
-                جارٍ التحضير
-              </>
-            ) : session.phase === "listening" ? (
-              <>
-                <PauseIcon size={15} />
-                مؤقتًا
-              </>
-            ) : session.phase === "paused" ? (
-              <>
-                <PlayIcon size={15} />
-                استئناف
-              </>
-            ) : (
-              <>
-                <MicIcon size={16} />
-                {mode === "guided"
-                  ? guidedStep === "study"
-                    ? "ابدأ القراءة"
-                    : guidedStep === "review"
-                      ? "أعد المحاولة"
-                      : guidedStep === "complete"
-                        ? "ابدأ من جديد"
-                        : "ابدأ الاسترجاع"
-                  : mode === "tasmi"
-                    ? "ابدأ التسميع"
-                    : "ابدأ"}
-              </>
-            )}
-          </button>
-          {session.phase === "listening" || session.phase === "paused" ? (
-            <button
-              type="button"
-              className="dock-stop-button"
-              onClick={() => void session.stop()}
-            >
-              إنهاء
-            </button>
+        <div className="site-footer-meta">
+          <span>
+            محرك <a href="https://tilawa.dev" target="_blank" rel="noreferrer">Tilawa</a> (على الجهاز)
+          </span>
+          {offlineReady ? (
+            <span className="offline-ready-badge" role="status">
+              <span className="offline-ready-dot" />
+              متاح دون إنترنت
+            </span>
           ) : null}
         </div>
-      </div>
+        <div className="site-footer-links">
+          <a
+            className="feedback-link"
+            href={FEEDBACK_FORM_URL}
+            target="_blank"
+            rel="noreferrer"
+          >
+            الإبلاغ عن مشكلة
+          </a>
+        </div>
+      </footer>
+
+      {/* Contextual non-blocking error correction & skip recovery popover */}
+      <ErrorCorrectionPopover
+        mistake={visiblePopoverMistake}
+        isSkipPrompt={Boolean(!hideSkipCards && skipWarning && visiblePopoverMistake?.id === skipWarning.id)}
+        skipRecoveryChoice={activeSkipRecoveryChoice}
+        skipRecoveryFeedback={hideSkipCards ? null : session.skipRecoveryFeedback}
+        index={index}
+        currentPage={page}
+        listening={session.phase === "listening"}
+        onRepeatVerse={handleRepeatMistake}
+        onResumeFromDetected={(mistake) => {
+          session.chooseSkipRecovery(mistake.id, "resume");
+          setSkipRecoveryChoice({ id: mistake.id, action: "resume" });
+        }}
+        onJumpToMistake={handleJumpToMistake}
+        onDismiss={() => {
+          if (skipWarning) setSkipWarning(null);
+          setSelectedMistake(null);
+        }}
+        onDismissFeedback={session.dismissSkipRecoveryFeedback}
+      />
+
+      {/* Modern minimal Tarteel-inspired recitation bar */}
+      <RecitationBar
+        phase={session.phase}
+        statusLabel={statusLabel}
+        positionUncertain={positionUncertain}
+        audioLevel={session.audioLevel}
+        elapsedMs={session.elapsedMs}
+        confirmedMistakesCount={session.confirmedCount}
+        accuracyPercent={session.accuracyPercent}
+        mode={mode}
+        guidedStepLabel={guidedStepLabel}
+        dataReady={Boolean(data)}
+        canPrevPage={page > 1}
+        canNextPage={page < TOTAL_PAGES}
+        canHint={canTasmiHint}
+        versesHidden={versesHidden}
+        activeVerseLabel={activeVerseLabel}
+        onStart={handleStart}
+        onPause={() => void session.pause()}
+        onResume={() => void session.resume()}
+        onStop={() => void session.stop()}
+        onPrevPage={() => goToPage(page - 1)}
+        onNextPage={() => goToPage(page + 1)}
+        onHintWord={handleHintWord}
+        onHintAyah={handleHintAyah}
+        onToggleVersesHidden={handleToggleVersesHidden}
+        onOpenSettings={() => {
+          setSidebarTab("session");
+          setSessionDrawerOpen(true);
+        }}
+        onOpenMistakes={() => {
+          setSidebarTab("mistakes");
+          setSessionDrawerOpen(true);
+        }}
+      />
+
+      {/* Navigation Drawer: Surahs, Juz/Hizb/Page/Verse Jump, Search, Bookmarks */}
+      <NavigationDrawer
+        open={navDrawerOpen}
+        initialTab={navDrawerTab}
+        onClose={() => setNavDrawerOpen(false)}
+        data={data}
+        index={index}
+        currentPage={page}
+        currentSurahNumber={currentPageSurah?.number ?? surahNumber}
+        currentPageBookmarked={currentPageBookmarked}
+        bookmarks={bookmarks}
+        lastPosition={lastPosition}
+        progressTrack={activeProgressTrack}
+        surahProgress={surahProgress[activeProgressTrack]}
+        onResetSurahProgress={handleResetSurahProgress}
+        onJumpToPage={goToPage}
+        onJumpToAyah={jumpToAyah}
+        onToggleCurrentPageBookmark={handleToggleCurrentPageBookmark}
+        onRemoveBookmark={handleRemoveBookmark}
+      />
+
+      {/* Session, Audio Settings, Mistakes & History Slide-over Drawer */}
+      {sessionDrawerOpen ? (
+        <div
+          className="drawer-backdrop"
+          onClick={() => setSessionDrawerOpen(false)}
+          role="presentation"
+        >
+          <aside
+            className="drawer-sheet is-session-drawer"
+            dir="rtl"
+            role="dialog"
+            aria-modal="true"
+            aria-label="إعدادات الجلسة والأخطاء والسجل"
+            onClick={(event) => event.stopPropagation()}
+          >
+            <header className="drawer-header">
+              <div className="drawer-title">
+                <SettingsIcon size={18} />
+                <h2>الجلسة والإعدادات</h2>
+              </div>
+              <button
+                type="button"
+                className="drawer-close-btn"
+                onClick={() => setSessionDrawerOpen(false)}
+                aria-label="إغلاق لوحة الإعدادات"
+                title="إغلاق"
+              >
+                <CloseIcon size={18} />
+              </button>
+            </header>
+
+            <nav className="drawer-tabs is-three" role="tablist" aria-label="أقسام الجلسة">
+              <button
+                type="button"
+                role="tab"
+                aria-selected={sidebarTab === "session"}
+                className={sidebarTab === "session" ? "is-active" : ""}
+                onClick={() => setSidebarTab("session")}
+              >
+                <span>الإعدادات</span>
+              </button>
+              <button
+                type="button"
+                role="tab"
+                aria-selected={sidebarTab === "mistakes"}
+                className={sidebarTab === "mistakes" ? "is-active" : ""}
+                onClick={() => setSidebarTab("mistakes")}
+              >
+                <span>الأخطاء</span>
+                {session.confirmedCount > 0 ? (
+                  <span className="drawer-badge is-alert">
+                    {formatArabicDigits(session.confirmedCount)}
+                  </span>
+                ) : null}
+              </button>
+              <button
+                type="button"
+                role="tab"
+                aria-selected={sidebarTab === "history"}
+                className={sidebarTab === "history" ? "is-active" : ""}
+                onClick={() => setSidebarTab("history")}
+              >
+                <span>السجل</span>
+                {historyEntries.length > 0 ? (
+                  <span className="drawer-badge">
+                    {formatArabicDigits(historyEntries.length)}
+                  </span>
+                ) : null}
+              </button>
+            </nav>
+
+            <div className="drawer-body">
+              {sidebarTab === "session" ? (
+                <div className="sidebar-tab-content">
+                  <ControlPanel
+                    data={data}
+                    mode={mode}
+                    onModeChange={handleModeChange}
+                    readingSubMode={readingSubMode}
+                    onReadingSubModeChange={handleReadingSubModeChange}
+                    tasmiSubMode={tasmiSubMode}
+                    onTasmiSubModeChange={handleTasmiSubModeChange}
+                    specificRangeEnabled={specificRangeEnabled}
+                    onSpecificRangeEnabledChange={setSpecificRangeEnabled}
+                    surah={surahNumber}
+                    onSurahChange={handleSurahChange}
+                    fromAyah={fromAyah}
+                    onFromAyahChange={handleFromAyahChange}
+                    toAyah={toAyah}
+                    onToAyahChange={handleToAyahChange}
+                    guidedCleanAttemptsRequired={guidedCleanAttemptsRequired}
+                    onGuidedCleanAttemptsRequiredChange={setGuidedCleanAttemptsRequired}
+                    tier={tier}
+                    onTierChange={setTier}
+                    phase={session.phase}
+                    loadProgress={session.loadProgress}
+                    modelInfo={session.modelInfo}
+                    modelCacheChecked={session.modelCacheChecked}
+                    modelCached={session.modelCached}
+                    preloading={session.preloading}
+                    tajweedEnabled={tajweedEnabled}
+                    onTajweedEnabledChange={setTajweedEnabled}
+                    hideSkipCards={hideSkipCards}
+                    onHideSkipCardsChange={setHideSkipCards}
+                    hideWrongWordCards={hideWrongWordCards}
+                    onHideWrongWordCardsChange={setHideWrongWordCards}
+                    hideAddedWordCards={hideAddedWordCards}
+                    onHideAddedWordCardsChange={setHideAddedWordCards}
+                    hideSessionSummary={hideSessionSummary}
+                    onHideSessionSummaryChange={setHideSessionSummary}
+                    hideStageFooter={hideStageFooter}
+                    onHideStageFooterChange={setHideStageFooter}
+                    scrollTracking={scrollTracking}
+                    onScrollTrackingChange={setScrollTracking}
+                    promptOnReadingSurahSwitch={promptOnReadingSurahSwitch}
+                    onPromptOnReadingSurahSwitchChange={setPromptOnReadingSurahSwitch}
+                    error={sessionErrorMessage}
+                    elapsedMs={session.elapsedMs}
+                    recitedCount={session.recitedCount}
+                    confirmedCount={session.confirmedCount}
+                    accuracyPercent={session.accuracyPercent}
+                    audioLevel={session.audioLevel}
+                    onStart={() => {
+                      setSessionDrawerOpen(false);
+                      handleStart();
+                    }}
+                    onPause={() => void session.pause()}
+                    onResume={() => void session.resume()}
+                    onStop={() => void session.stop()}
+                    onPreload={handleModelPreload}
+                  />
+                  <AppearancePanel
+                    isDesktop={IS_ELECTRON_DESKTOP}
+                    theme={theme}
+                    onThemeChange={(nextTheme, originEl) => {
+                      if (nextTheme === theme) return;
+                      void runThemeViewTransition(originEl ?? null, () => {
+                        document.documentElement.dataset.theme = nextTheme;
+                        setTheme(nextTheme);
+                      });
+                    }}
+                    lightTheme={lightTheme}
+                    onLightThemeChange={setLightTheme}
+                    readingColor={readingColor}
+                    onReadingColorChange={setReadingColor}
+                    highlightPastWords={highlightPastWords}
+                    onHighlightPastWordsChange={setHighlightPastWords}
+                    downloadFontsOnStart={downloadFontsOnStart}
+                    onDownloadFontsOnStartChange={setDownloadFontsOnStart}
+                    cachedFontCount={cachedFontCount}
+                    fontPackDownloading={fontPackDownloading}
+                    fontPackProgress={fontPackProgress}
+                    onDownloadFontPack={() => void startFontPackDownload()}
+                    onOpenSetupWizard={() => {
+                      setSessionDrawerOpen(false);
+                      setFirstRunOpen(true);
+                    }}
+                  />
+                  <PwaInstallButton variant="note" />
+                </div>
+              ) : sidebarTab === "mistakes" ? (
+                <div className="sidebar-tab-content">
+                  <MistakesPanel
+                    mistakes={session.mistakes}
+                    index={index}
+                    hintsUsedCount={session.hintsUsedCount}
+                    hintedWordsCount={session.hintedWordsCount}
+                    onJumpToMistake={handleJumpToMistake}
+                    onRepeatMistake={handleRepeatMistake}
+                  />
+                  {tajweedEnabledForMode ? (
+                    <TajweedPanel events={session.tajweedEvents} index={index} />
+                  ) : null}
+                </div>
+              ) : (
+                <div className="sidebar-tab-content">
+                  <SessionHistoryPanel
+                    entries={historyEntries}
+                    index={index}
+                    error={historyError}
+                    onClear={handleClearHistory}
+                  />
+                </div>
+              )}
+            </div>
+          </aside>
+        </div>
+      ) : null}
 
       <FirstRunDialog
         open={firstRunOpen}
         online={isOnline}
+        isDesktop={IS_ELECTRON_DESKTOP}
         tier={tier}
         onTierChange={setTier}
         modelCacheChecked={session.modelCacheChecked}
@@ -1915,7 +3441,12 @@ export default function App() {
         preloading={session.preloading}
         loadProgress={session.loadProgress}
         error={sessionErrorMessage}
-        onPreload={handleModelPreload}
+        downloadFontsOnStart={downloadFontsOnStart}
+        onDownloadFontsOnStartChange={setDownloadFontsOnStart}
+        cachedFontCount={cachedFontCount}
+        fontPackDownloading={fontPackDownloading}
+        fontPackProgress={fontPackProgress}
+        onStartSetup={() => void handleFirstRunSetup()}
         onComplete={finishFirstRun}
       />
       <OfflineSetupDialog
@@ -1934,7 +3465,12 @@ export default function App() {
         onCancel={(event) => event.preventDefault()}
       >
         <div className="loading-dialog-content" dir="rtl" role="status" aria-live="polite">
-          <LoaderIcon className="loading-dialog-spinner" size={34} />
+          <Loader
+            className="loading-dialog-kokonut"
+            size="sm"
+            title=""
+            subtitle=""
+          />
           <h2 id="loading-dialog-title">
             {session.preloading ? "جارٍ تجهيز النموذج" : "جارٍ تجهيز جلسة التلاوة"}
           </h2>
@@ -1977,175 +3513,13 @@ export default function App() {
                 : session.loadProgress.stage === "reference"
                   ? "تحميل مرجع القرآن"
                   : "تهيئة المحرك"}${loadingProgressPercent === null
-                ? ""
-                : ` · ${formatArabicDigits(loadingProgressPercent)}٪`
+                    ? ""
+                    : ` · ${formatArabicDigits(loadingProgressPercent)}٪`
               }`
               : "يرجى الانتظار قليلًا"}
           </span>
         </div>
       </dialog>
-
-      {skipWarning ? (
-        <aside
-          className="skip-recovery-card"
-          dir="rtl"
-          role="region"
-          aria-labelledby="skip-warning-title"
-          aria-describedby="skip-warning-description"
-          style={{
-            position: "fixed",
-            top: "76px",
-            left: "50%",
-            transform: "translateX(-50%)",
-            zIndex: 1200,
-            width: "min(92vw, 560px)",
-            maxHeight: "min(76vh, 640px)",
-            overflowY: "auto",
-            padding: "18px",
-            borderRadius: "18px",
-            border: "1px solid var(--border-color, rgba(100, 116, 139, 0.35))",
-            background: "var(--panel-bg, var(--surface, #ffffff))",
-            color: "var(--text-color, var(--text, #202124))",
-            boxShadow: "0 18px 56px rgba(0, 0, 0, 0.22)",
-          }}
-        >
-          <div style={{ display: "flex", alignItems: "center", gap: "10px" }}>
-            <span aria-hidden="true" style={{ fontSize: "1.35rem" }}>⚠️</span>
-            <div style={{ flex: 1 }}>
-              <span className="summary-kicker">مساعد التلاوة</span>
-              <h2 id="skip-warning-title" style={{ margin: "4px 0 0" }}>
-                {skipWarning.state === "suspected"
-                  ? "قد تكون تجاوزت آية"
-                  : "تم رصد تجاوز في التلاوة"}
-              </h2>
-            </div>
-            <button
-              type="button"
-              className="summary-secondary"
-              onClick={() => setSkipWarning(null)}
-              aria-label="إخفاء التنبيه دون تصحيح الخطأ"
-              style={{ whiteSpace: "nowrap" }}
-            >
-              إخفاء
-            </button>
-          </div>
-
-          <p id="skip-warning-description" className="guided-completion-description">
-            سنواصل الاستماع دون إيقاف الجلسة. اختر طريقة الاستعادة، وسيتحقق النموذج من التلاوة تلقائيًا.
-          </p>
-
-          <div
-            className="summary-note"
-            style={{ display: "grid", gap: "10px", marginTop: "12px" }}
-          >
-            <div>
-              <strong>الآية التي يُحتمل تجاوزها</strong>
-              <p style={{ margin: "4px 0 0" }}>
-                {skipWarningSurah?.name ?? `سورة ${formatArabicDigits(skipWarning.location.surah)}`}
-                {" · "}الآية {formatArabicDigits(skipWarning.location.ayah)}
-              </p>
-              {skipWarningWord ? (
-                <p style={{ margin: "3px 0 0" }}>الكلمة التالية المتوقعة: «{skipWarningWord}»</p>
-              ) : null}
-            </div>
-            {skipWarning.sourceLocation ? (
-              <div>
-                <strong>الموضع الذي رصده النموذج بعد التجاوز</strong>
-                <p style={{ margin: "4px 0 0" }}>
-                  {skipWarningSourceSurah?.name ?? `سورة ${formatArabicDigits(skipWarning.sourceLocation.surah)}`}
-                  {" · "}الآية {formatArabicDigits(skipWarning.sourceLocation.ayah)}
-                  {" · "}الكلمة {formatArabicDigits(skipWarning.sourceLocation.word)}
-                  {skipWarningSourceWord ? ` («${skipWarningSourceWord}»)` : ""}
-                </p>
-              </div>
-            ) : null}
-          </div>
-
-          {activeSkipRecoveryChoice === "repeat" ? (
-            <p className="guided-completion-description" style={{ marginTop: "12px" }}>
-              نحن نستمع الآن. أعد الآية المحددة كاملة؛ عندما يتعرف النموذج عليها سيعتبر التجاوز مصححًا ويزيله من احتساب الأخطاء.
-            </p>
-          ) : activeSkipRecoveryChoice === "resume" ? (
-            <p className="guided-completion-description" style={{ marginTop: "12px" }}>
-              نحن نستمع الآن. ابدأ من الآية المرصودة مرة أخرى لمزامنة التتبع. ستستمر الجلسة، لكن الآية المتجاوزة ستظل مسجلة كموضع يحتاج إلى مراجعة.
-            </p>
-          ) : (
-            <p className="guided-completion-description" style={{ marginTop: "12px" }}>
-              يمكنك إعادة الآية الفائتة لتصحيحها، أو إعادة البدء من الموضع المرصود لمزامنة التتبع.
-            </p>
-          )}
-
-          <div
-            className="summary-actions"
-            style={{ display: "flex", flexWrap: "wrap", gap: "8px", marginTop: "14px" }}
-          >
-            <button
-              type="button"
-              className="summary-primary"
-              onClick={() => {
-                session.chooseSkipRecovery(skipWarning.id, "repeat");
-                setSkipRecoveryChoice({ id: skipWarning.id, action: "repeat" });
-              }}
-            >
-              {activeSkipRecoveryChoice === "repeat" ? "جارٍ انتظار إعادة الآية" : "إعادة الآية الفائتة"}
-            </button>
-            {skipWarning.sourceLocation ? (
-              <button
-                type="button"
-                className="summary-secondary"
-                onClick={() => {
-                  session.chooseSkipRecovery(skipWarning.id, "resume");
-                  setSkipRecoveryChoice({ id: skipWarning.id, action: "resume" });
-                }}
-              >
-                {activeSkipRecoveryChoice === "resume" ? "جارٍ انتظار الاستئناف" : "الاستئناف من الموضع المرصود"}
-              </button>
-            ) : null}
-          </div>
-        </aside>
-      ) : null}
-
-      {session.skipRecoveryFeedback && !skipWarning ? (
-        <aside
-          className="skip-recovery-feedback"
-          dir="rtl"
-          role="status"
-          aria-live="polite"
-          style={{
-            position: "fixed",
-            top: "76px",
-            left: "50%",
-            transform: "translateX(-50%)",
-            zIndex: 1200,
-            width: "min(92vw, 520px)",
-            padding: "14px 18px",
-            borderRadius: "16px",
-            border: "1px solid var(--border-color, rgba(100, 116, 139, 0.35))",
-            background: "var(--panel-bg, var(--surface, #ffffff))",
-            color: "var(--text-color, var(--text, #202124))",
-            boxShadow: "0 14px 42px rgba(0, 0, 0, 0.18)",
-          }}
-        >
-          <strong>
-            {session.skipRecoveryFeedback.outcome === "corrected"
-              ? "أحسنت! تم تصحيح موضع التجاوز"
-              : "تم استئناف التلاوة ومزامنة التتبع"}
-          </strong>
-          <p style={{ margin: "6px 0 0" }}>
-            {session.skipRecoveryFeedback.outcome === "corrected"
-              ? "تعرّف النموذج على إعادة الآية، وأُزيل هذا التجاوز من احتساب الأخطاء."
-              : `استمر النموذج من الموضع المرصود. الآية ${formatArabicDigits(session.skipRecoveryFeedback.location.ayah)} ما زالت مسجلة ضمن المواضع التي تحتاج إلى مراجعة.`}
-          </p>
-          <button
-            type="button"
-            className="summary-secondary"
-            onClick={session.dismissSkipRecoveryFeedback}
-            style={{ marginTop: "8px" }}
-          >
-            حسنًا
-          </button>
-        </aside>
-      ) : null}
 
       <dialog
         ref={guidedStepDialogRef}

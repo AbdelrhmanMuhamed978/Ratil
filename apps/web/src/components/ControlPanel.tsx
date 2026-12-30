@@ -3,6 +3,7 @@ import type { QuranData } from "../lib/quran";
 import { formatArabicDigits, surahLabel } from "../lib/quran";
 import type { SessionPhase, TierName } from "../hooks/useTilawaSession";
 import { formatDuration } from "../lib/format";
+import { VoiceWave } from "./kokonutui/ai-voice";
 import {
   AlertIcon,
   LoaderIcon,
@@ -13,12 +14,16 @@ import {
   StopIcon,
 } from "./Icons";
 
+export type SessionSubMode = "auto" | "free" | "specific";
+
 interface ControlPanelProps {
   data: QuranData | null;
   mode: "memorization" | "tasmi" | "guided";
   onModeChange: (mode: "memorization" | "tasmi" | "guided") => void;
-  tasmiSubMode: "free" | "specific";
-  onTasmiSubModeChange: (mode: "free" | "specific") => void;
+  readingSubMode: SessionSubMode;
+  onReadingSubModeChange: (mode: SessionSubMode) => void;
+  tasmiSubMode: SessionSubMode;
+  onTasmiSubModeChange: (mode: SessionSubMode) => void;
   specificRangeEnabled: boolean;
   onSpecificRangeEnabledChange: (enabled: boolean) => void;
   surah: number;
@@ -39,6 +44,20 @@ interface ControlPanelProps {
   preloading: boolean;
   tajweedEnabled: boolean;
   onTajweedEnabledChange: (enabled: boolean) => void;
+  hideSkipCards: boolean;
+  onHideSkipCardsChange: (hidden: boolean) => void;
+  hideWrongWordCards: boolean;
+  onHideWrongWordCardsChange: (hidden: boolean) => void;
+  hideAddedWordCards: boolean;
+  onHideAddedWordCardsChange: (hidden: boolean) => void;
+  hideSessionSummary: boolean;
+  onHideSessionSummaryChange: (hidden: boolean) => void;
+  hideStageFooter: boolean;
+  onHideStageFooterChange: (hidden: boolean) => void;
+  scrollTracking: boolean;
+  onScrollTrackingChange: (enabled: boolean) => void;
+  promptOnReadingSurahSwitch: boolean;
+  onPromptOnReadingSurahSwitchChange: (enabled: boolean) => void;
   error: string | null;
   elapsedMs: number;
   recitedCount: number;
@@ -67,6 +86,8 @@ export function ControlPanel({
   data,
   mode,
   onModeChange,
+  readingSubMode,
+  onReadingSubModeChange,
   tasmiSubMode,
   onTasmiSubModeChange,
   specificRangeEnabled,
@@ -89,6 +110,20 @@ export function ControlPanel({
   preloading,
   tajweedEnabled,
   onTajweedEnabledChange,
+  hideSkipCards,
+  onHideSkipCardsChange,
+  hideWrongWordCards,
+  onHideWrongWordCardsChange,
+  hideAddedWordCards,
+  onHideAddedWordCardsChange,
+  hideSessionSummary,
+  onHideSessionSummaryChange,
+  hideStageFooter,
+  onHideStageFooterChange,
+  scrollTracking,
+  onScrollTrackingChange,
+  promptOnReadingSurahSwitch,
+  onPromptOnReadingSurahSwitchChange,
   error,
   elapsedMs,
   recitedCount,
@@ -111,8 +146,16 @@ export function ControlPanel({
     phase === "resuming";
   const listening = phase === "listening";
   const paused = phase === "paused";
-  const showPassageControls = mode !== "tasmi" || tasmiSubMode === "specific";
-  const tajweedAvailable = mode !== "tasmi" || tasmiSubMode === "specific";
+  const activeSubMode: SessionSubMode | null =
+    mode === "memorization" ? readingSubMode : mode === "tasmi" ? tasmiSubMode : null;
+  const showPassageControls =
+    mode === "guided" ||
+    (mode === "memorization" && readingSubMode === "specific") ||
+    (mode === "tasmi" && tasmiSubMode === "specific");
+  const tajweedAvailable =
+    mode === "guided" ||
+    (mode === "memorization" && readingSubMode !== "free") ||
+    (mode === "tasmi" && tasmiSubMode !== "free");
   return (
     <section className="panel control-panel">
       <div className="panel-heading">
@@ -150,23 +193,47 @@ export function ControlPanel({
         </button>
       </div>
 
-      {mode === "tasmi" ? (
-        <div className="tasmi-submode segmented" role="group" aria-label="نوع التسميع">
+      {mode === "memorization" || mode === "tasmi" ? (
+        <div
+          className="tasmi-submode is-three segmented"
+          role="group"
+          aria-label={mode === "tasmi" ? "نوع التسميع" : "نوع التلاوة"}
+        >
           <button
             type="button"
-            className={tasmiSubMode === "free" ? "is-active" : ""}
-            onClick={() => onTasmiSubModeChange("free")}
+            className={activeSubMode === "auto" ? "is-active" : ""}
+            onClick={() =>
+              mode === "tasmi"
+                ? onTasmiSubModeChange("auto")
+                : onReadingSubModeChange("auto")
+            }
             disabled={!idle}
           >
-            تسميع حر
+            تلقائي
           </button>
           <button
             type="button"
-            className={tasmiSubMode === "specific" ? "is-active" : ""}
-            onClick={() => onTasmiSubModeChange("specific")}
+            className={activeSubMode === "free" ? "is-active" : ""}
+            onClick={() =>
+              mode === "tasmi"
+                ? onTasmiSubModeChange("free")
+                : onReadingSubModeChange("free")
+            }
             disabled={!idle}
           >
-            تسميع سورة محددة
+            حر
+          </button>
+          <button
+            type="button"
+            className={activeSubMode === "specific" ? "is-active" : ""}
+            onClick={() =>
+              mode === "tasmi"
+                ? onTasmiSubModeChange("specific")
+                : onReadingSubModeChange("specific")
+            }
+            disabled={!idle}
+          >
+            محدد
           </button>
         </div>
       ) : null}
@@ -262,7 +329,15 @@ export function ControlPanel({
         </div>
       ) : mode === "tasmi" ? (
         <p className="free-hint">
-          ابدأ من أي موضع في القرآن بلا اختيار سورة؛ سيُخفى النص حتى يحدد المحرك موضع التلاوة.
+          {tasmiSubMode === "auto"
+            ? "يبدأ بإخفاء الصفحة والتعرف التلقائي على السورة والآية، ثم يتحول للتسميع المتخصص ويكمل معك للسور التالية حتى سورة الناس."
+            : "ابدأ من أي موضع في القرآن بلا اختيار سورة؛ سيُخفى النص حتى يحدد المحرك موضع التلاوة."}
+        </p>
+      ) : mode === "memorization" ? (
+        <p className="free-hint">
+          {readingSubMode === "auto"
+            ? "يبدأ بالاستماع الحر ليتعرف على السورة والآية تلقائيًا، ثم يتحول للمتابعة المتخصصة حتى نهاية السورة ويكمل معك لما بعدها حتى سورة الناس."
+            : "اقرأ من أي موضع في القرآن دون تحديد سورة؛ سيتابع المحرك موضعك تلقائيًا."}
         </p>
       ) : null}
 
@@ -326,7 +401,78 @@ export function ControlPanel({
         <p>
           {tajweedAvailable
             ? "يعرض تنبيهات المدّ والغنة والقلقلة والمخارج. لا يؤثر على دقة الحفظ أو أخطائه."
-            : "فحص التجويد يعمل في الأنماط ذات المقطع المحدد، وليس في التسميع الحر."}
+            : "فحص التجويد يعمل في الوضع التلقائي أو المحدد، وليس في الوضع الحر الخالص."}
+        </p>
+      </div>
+
+      <div className="cards-visibility-group">
+        <span className="cards-visibility-title">بطاقات التنبيه والملخص</span>
+        <label
+          className="range-toggle"
+          title="متابعة السطر المقروء وتوسيطه تلقائيًا في منتصف الشاشة أثناء التلاوة والتسميع"
+        >
+          <input
+            type="checkbox"
+            checked={scrollTracking}
+            onChange={(event) => onScrollTrackingChange(event.target.checked)}
+          />
+          <span>التتبع</span>
+        </label>
+        <label
+          className="range-toggle"
+          title="في التلاوة التلقائية: عرض تنبيه في الأعلى للتبديل عند الانتقال بالصوت إلى سورة أخرى؛ وعند إلغائه تبقى السورة مقفلة صوتيًا حتى نهايتها أو إنهاء الجلسة"
+        >
+          <input
+            type="checkbox"
+            checked={promptOnReadingSurahSwitch}
+            onChange={(event) =>
+              onPromptOnReadingSurahSwitchChange(event.target.checked)
+            }
+          />
+          <span>التنبيه عند الانتقال لسورة أخرى أثناء التلاوة</span>
+        </label>
+        <label className="range-toggle">
+          <input
+            type="checkbox"
+            checked={hideSkipCards}
+            onChange={(event) => onHideSkipCardsChange(event.target.checked)}
+          />
+          <span>إخفاء بطاقات التخطي والتجاوز</span>
+        </label>
+        <label className="range-toggle">
+          <input
+            type="checkbox"
+            checked={hideWrongWordCards}
+            onChange={(event) => onHideWrongWordCardsChange(event.target.checked)}
+          />
+          <span>إخفاء بطاقة استبدال كلمة</span>
+        </label>
+        <label className="range-toggle">
+          <input
+            type="checkbox"
+            checked={hideAddedWordCards}
+            onChange={(event) => onHideAddedWordCardsChange(event.target.checked)}
+          />
+          <span>إخفاء بطاقة كلمة زائدة / تكرار</span>
+        </label>
+        <label className="range-toggle">
+          <input
+            type="checkbox"
+            checked={hideSessionSummary}
+            onChange={(event) => onHideSessionSummaryChange(event.target.checked)}
+          />
+          <span>إخفاء بطاقة تقييم الجلسة بعد الانتهاء</span>
+        </label>
+        <label className="range-toggle">
+          <input
+            type="checkbox"
+            checked={hideStageFooter}
+            onChange={(event) => onHideStageFooterChange(event.target.checked)}
+          />
+          <span>إخفاء الشريط السفلي أسفل المصحف</span>
+        </label>
+        <p className="cards-visibility-hint">
+          تبقى الأخطاء ونتائج الجلسات محفوظة في تبويبي الأخطاء والسجل.
         </p>
       </div>
 
@@ -409,15 +555,13 @@ export function ControlPanel({
       </div>
 
       <div className={`audio-waveform ${listening ? "is-live" : paused ? "is-paused" : ""}`} aria-hidden="true">
-        {[0.3, 0.6, 1, 0.55, 0.82, 0.45, 0.72, 0.35, 0.62].map((factor, index) => {
-          const amplitude = listening ? Math.max(0.16, levelPercent(audioLevel) / 100) : paused ? 0.16 : 0.1;
-          return (
-            <span
-              key={index}
-              style={{ height: `${Math.max(4, amplitude * factor * 28)}px` }}
-            />
-          );
-        })}
+        <VoiceWave
+          active={listening}
+          paused={paused}
+          level={levelPercent(audioLevel) / 100}
+          barCount={44}
+          height={34}
+        />
       </div>
 
       <div className="stats-grid">

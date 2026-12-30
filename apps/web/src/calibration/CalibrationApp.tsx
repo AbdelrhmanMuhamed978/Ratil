@@ -211,7 +211,7 @@ export function CalibrationApp() {
   );
 
   useEffect(() => {
-    document.title = "معايرة التجويد — رَتِيل";
+    document.title = "معايرة التجويد — رَتِّيل";
     void loadQuranData()
       .then(setData)
       .catch((error: unknown) =>
@@ -635,7 +635,7 @@ export function CalibrationApp() {
     <div className="cal-shell" dir="rtl">
       <header className="cal-header">
         <div className="brand-block">
-          <div className="brand-mark">رَتِيل</div>
+          <div className="brand-mark">رَتِّيل</div>
           <div>
             <p className="eyebrow">أداة تطوير داخلية</p>
             <h1>معايرة فحص التجويد</h1>
@@ -1354,7 +1354,7 @@ export function CalibrationApp() {
 
       <footer className="cal-footer">
         <span>
-          رَتِيل V2 · أداة معايرة التجويد · Tilawa 2.4.0 · {environment.userAgent}
+          رَتِّيل · أداة معايرة التجويد · Tilawa 2.4.0 · {environment.userAgent}
         </span>
         <span>
           COOP/COEP: {environment.crossOriginIsolated ? "مفعّل" : "غير مفعّل"} ·

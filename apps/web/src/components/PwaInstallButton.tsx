@@ -2,7 +2,11 @@ import { useEffect, useRef, useState } from "react";
 import { usePwaInstall } from "../hooks/usePwaInstall";
 import { DownloadIcon } from "./Icons";
 
-export function PwaInstallButton() {
+interface PwaInstallButtonProps {
+  variant?: "button" | "note";
+}
+
+export function PwaInstallButton({ variant = "button" }: PwaInstallButtonProps) {
   const { canInstall, installed, install, platform } = usePwaInstall();
   const [guideOpen, setGuideOpen] = useState(false);
   const [installError, setInstallError] = useState<string | null>(null);
@@ -31,19 +35,39 @@ export function PwaInstallButton() {
     }
   }
 
-  if (installed) return null;
+  const isElectron =
+    typeof navigator !== "undefined" && /\bElectron\b/i.test(navigator.userAgent);
+  if (installed || isElectron) return null;
 
   return (
     <>
-      <button
-        type="button"
-        className="dock-install-button"
-        onClick={() => void handleInstall()}
-        aria-label="تثبيت تطبيق رَتِيل"
-      >
-        <DownloadIcon size={17} />
-        <span>تثبيت</span>
-      </button>
+      {variant === "note" ? (
+        <section className="install-settings-note" aria-label="تثبيت التطبيق">
+          <div className="install-settings-note-copy">
+            <strong>ملحوظة · تثبيت التطبيق</strong>
+            <p>يمكنك تثبيت «رَتِّيل» على جهازك للوصول السريع والعمل دون إنترنت بالكامل.</p>
+          </div>
+          <button
+            type="button"
+            className="btn-neutral-sm install-settings-note-btn"
+            onClick={() => void handleInstall()}
+            aria-label="تثبيت تطبيق رَتِّيل"
+          >
+            <DownloadIcon size={14} />
+            <span>تثبيت</span>
+          </button>
+        </section>
+      ) : (
+        <button
+          type="button"
+          className="dock-install-button"
+          onClick={() => void handleInstall()}
+          aria-label="تثبيت تطبيق رَتِّيل"
+        >
+          <DownloadIcon size={17} />
+          <span>تثبيت</span>
+        </button>
+      )}
       <dialog
         ref={dialogRef}
         className="session-summary-dialog install-guide-dialog"
@@ -63,7 +87,7 @@ export function PwaInstallButton() {
             ×
           </button>
           <span className="summary-kicker">تثبيت التطبيق</span>
-          <h2 id="install-guide-title">أضف رَتِيل إلى شاشتك الرئيسية</h2>
+          <h2 id="install-guide-title">أضف رَتِّيل إلى شاشتك الرئيسية</h2>
           {installError ? <p className="first-run-error" role="alert">{installError}</p> : null}
           {platform === "ios" ? (
             <ol className="install-guide-steps">
@@ -75,7 +99,7 @@ export function PwaInstallButton() {
             <ol className="install-guide-steps">
               <li>افتح قائمة المتصفح ⋮.</li>
               <li>اختر «تثبيت التطبيق» أو «إضافة إلى الشاشة الرئيسية».</li>
-              <li>أكّد الإضافة لفتح رَتِيل كتطبيق.</li>
+              <li>أكّد الإضافة لفتح رَتِّيل كتطبيق.</li>
             </ol>
           ) : (
             <p className="guided-completion-description">

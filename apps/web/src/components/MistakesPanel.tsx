@@ -1,4 +1,4 @@
-import { AlertIcon, CheckIcon } from "./Icons";
+import { AlertIcon, CheckIcon, MapPinIcon, RotateCcwIcon } from "./Icons";
 import type { DisplayMistake } from "../hooks/useTilawaSession";
 import type { QuranIndex } from "../lib/quran";
 import { formatArabicDigits } from "../lib/quran";
@@ -16,6 +16,8 @@ interface MistakesPanelProps {
   index: QuranIndex | null;
   hintsUsedCount: number;
   hintedWordsCount: number;
+  onJumpToMistake?: (mistake: DisplayMistake) => void;
+  onRepeatMistake?: (mistake: DisplayMistake) => void;
 }
 
 export function MistakesPanel({
@@ -23,6 +25,8 @@ export function MistakesPanel({
   index,
   hintsUsedCount,
   hintedWordsCount,
+  onJumpToMistake,
+  onRepeatMistake,
 }: MistakesPanelProps) {
   const hifzMistakes = mistakes.filter((mistake) => isHifzError(mistake.errorClass));
 
@@ -31,7 +35,7 @@ export function MistakesPanel({
       <div className="panel-heading">
         <div>
           <h2>أخطاء الجلسة</h2>
-          <p>تُعرض الأخطاء المؤكدة لمراجعتها بعد التلاوة.</p>
+          <p>تُعرض الأخطاء المؤكدة فقط لمراجعتها والرجوع إليها.</p>
         </div>
         <span className={`count-badge ${hifzMistakes.length > 0 ? "has-count" : ""}`}>
           {formatArabicDigits(hifzMistakes.length)}
@@ -104,6 +108,30 @@ export function MistakesPanel({
                   <span>الثقة {formatPercent(mistake.confidence)}</span>
                   <span>{formatDuration(mistake.timeMs)}</span>
                 </div>
+                {onJumpToMistake || onRepeatMistake ? (
+                  <div className="mistake-card-actions">
+                    {onJumpToMistake ? (
+                      <button
+                        type="button"
+                        className="btn-neutral-xs"
+                        onClick={() => onJumpToMistake(mistake)}
+                      >
+                        <MapPinIcon size={13} />
+                        <span>انتقال للموضع</span>
+                      </button>
+                    ) : null}
+                    {onRepeatMistake ? (
+                      <button
+                        type="button"
+                        className="btn-emerald-xs"
+                        onClick={() => onRepeatMistake(mistake)}
+                      >
+                        <RotateCcwIcon size={13} />
+                        <span>إعادة الآية</span>
+                      </button>
+                    ) : null}
+                  </div>
+                ) : null}
                 {mistake.expected || mistake.observed ? (
                   <details className="mistake-details">
                     <summary>التسلسل الصوتي</summary>

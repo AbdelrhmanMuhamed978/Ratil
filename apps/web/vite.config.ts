@@ -3,6 +3,7 @@ import react from "@vitejs/plugin-react";
 import { VitePWA } from "vite-plugin-pwa";
 
 export default defineConfig(({ mode }) => {
+  const isElectron = mode === "electron";
   const base = mode === "github-pages" ? "/Ratil/" : "/";
   const audioPath = `${base.replace(/\//g, "\\/")}__audio\\/.*\\.mp3$`;
 
@@ -11,17 +12,17 @@ export default defineConfig(({ mode }) => {
     plugins: [
       react(),
       VitePWA({
+        disable: isElectron,
         registerType: "autoUpdate",
         manifest: {
-          name: "رَتِيل — متابعة التلاوة والتسميع",
-          short_name: "رَتِيل",
+          name: "رَتِّيل",
+          short_name: "رَتِّيل",
           lang: "ar",
           dir: "rtl",
           theme_color: "#0F3D3E",
           background_color: "#FAF7F0",
           display: "standalone",
           icons: [
-            { src: `${base}icons/icon.svg`, sizes: "any", type: "image/svg+xml" },
             { src: `${base}icons/icon-192.png`, sizes: "192x192", type: "image/png" },
             { src: `${base}icons/icon-512.png`, sizes: "512x512", type: "image/png" },
           ],
@@ -38,6 +39,15 @@ export default defineConfig(({ mode }) => {
               options: {
                 cacheName: "ratil-audio",
                 expiration: { maxEntries: 20, maxAgeSeconds: 60 * 60 * 24 * 365 },
+              },
+            },
+            {
+              urlPattern: /\/fonts\/qcf-v2\/p\d+\.woff2$/i,
+              handler: "CacheFirst",
+              options: {
+                cacheName: "ratil-qcf-v2-fonts",
+                cacheableResponse: { statuses: [0, 200] },
+                expiration: { maxEntries: 610, maxAgeSeconds: 60 * 60 * 24 * 365 },
               },
             },
           ],
